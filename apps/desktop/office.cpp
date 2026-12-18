@@ -1,0 +1,101 @@
+#include "session.h"
+#include "platform/windows/apps.h"
+#include "core/policy/web.h"
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QtConcurrent/QtConcurrentRun>
+
+using namespace hug;
+namespace {
+QString documents() { return QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation); }
+QString workspace() {
+    const auto root = documents();
+    return root.isEmpty() ? QString{} : QDir(root).filePath("HugLink");
+}
+bool launchSystem(const QString &program, const QStringList &args = {}) {
+    wchar_t folder[MAX_PATH];
+    auto size = GetSystemDirectoryW(folder, MAX_PATH);
+    if (!size || size >= MAX_PATH) return false;
+    const auto root = QString::fromWCharArray(folder, size);
+    return QProcess::startDetached(QDir(root).filePath(program), args, root);
+}
+bool openResult(OfficeTool tool, const QString &path) {
+    switch (tool) {
+    case OfficeTool::Text: return launchSystem("notepad.exe", {QDir::toNativeSeparators(path)});
+    case OfficeTool::Word:
+    case OfficeTool::Excel:
+    case OfficeTool::Table: return QDesktopServices::openUrl(QUrl::fromLocalFile(path));
+    case OfficeTool::Notepad: return launchSystem("notepad.exe");
+    case OfficeTool::Calculator: return launchSystem("calc.exe");
+    case OfficeTool::Paint: return launchSystem("mspaint.exe") || QDesktopServices::openUrl(QUrl("ms-paint:"));
+    case OfficeTool::Documents: return !documents().isEmpty() && QDesktopServices::openUrl(QUrl::fromLocalFile(documents()));
+    case OfficeTool::Web: {
+        auto url = website(path);
+        return url && QDesktopServices::openUrl(*url);
+    }
+    case OfficeTool::OpenApplication: return searchWindowsApplication(path);
+    default: return openDesktopApplication(tool);
+    }
+}
+}
+bool Session::launch(OfficeTool tool,const QString &argument) {
+    return launcher ? launcher(tool,argument) : openResult(tool,argument);
+}
+QStringList Session::resultNames() const {
+    QStringList names;
+    for (const auto &path : resultPaths) names << QFileInfo(path).fileName();
+    return names;
+}
+void Session::openResults() {
+    if (!active() && !resultPaths.isEmpty())
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(resultPaths.first()).absolutePath()));
+}
+void Session::runPlan(const OfficePlan &steps, quint64 id) {
+    if (!valid() || !task.beginRun(id)) return;
+    if (steps.isEmpty() || steps.front().tool == OfficeTool::Unsupported)
+        return finish(QStringLiteral("模型无法完成此请求，未执行操作。"));
+    plan = steps;
+    resultPaths.clear();
+    runStep(id, 0);
+}
+void Session::runStep(quint64 id, int index) {
+    if (!task.running(id) || !valid()) return;
+    if (index >= plan.size()) {
+        if (resultPaths.isEmpty()) return finish(QStringLiteral("已请求打开 %1 个应用或网页").arg(index));
+        auto report = QStringLiteral("已完成 %1 步 · 已保存并回读 %2 个文件").arg(index).arg(resultPaths.size());
+        if (unopened) report += QStringLiteral(" · %1 个文件未能自动打开").arg(unopened);
+        return finish(report);
+    }
+    const auto step = plan.at(index);
+    const bool creates = !step.extension().isEmpty();
+    show(QStringLiteral("自动办公 %1 / %2 · %3 · 停止 停止").arg(index+1).arg(plan.size())
+        .arg(creates ? QStringLiteral("创建并核验 %1 文件").arg(step.extension()) : QStringLiteral("启动应用")));
+    auto complete = [this, id, index, tool=step.tool, web=step.title, appName=step.title](const QString &path) {
+        if (!task.running(id) || !valid()) return;
+        if (!path.isEmpty()) resultPaths.append(path);
+        const auto &argument = tool == OfficeTool::Web ? web : tool == OfficeTool::OpenApplication ? appName : path;
+        if ((path.isEmpty() || openCreated) && !launch(tool,argument)) {
+            if (path.isEmpty()) {
+                if (index == 0) return replan(QStringLiteral("首个应用启动失败；请换用可用的本地文件输出方式，不重复启动"));
+                return finish(QStringLiteral("无法启动应用，已保留完成的步骤，不重复执行"));
+            }
+            // Failure to open an otherwise verified document must not lose subsequent outputs.
+            ++unopened;
+        }
+        QTimer::singleShot(0, this, [this, id, index] { runStep(id, index+1); });
+    };
+    if (!creates) return complete({});
+    auto watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, id, complete] {
+        watcher->deleteLater();
+        if (!task.running(id) || !valid()) return;
+        const auto path = watcher->result();
+        if (path.isEmpty()) return finish(QStringLiteral("创建或核验失败，请检查“文档”文件夹写入权限"));
+        complete(path);
+    });
+    watcher->setFuture(QtConcurrent::run([step, directory=outputRoot.isEmpty() ? workspace() : outputRoot] { return saveNewDocument(directory, step); }));
+}

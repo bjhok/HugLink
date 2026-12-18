@@ -1,0 +1,83 @@
+#pragma once
+#include "evidence.h"
+
+namespace hug {
+// Single writer (desktop event loop). A ticket is invalid after stop or a new round.
+class Task {
+public:
+    enum Phase { Idle, Planning, Running, Selecting, Consent, Thinking, Approval, Verifying, Reviewing };
+    Phase phase() const { return state; }
+    quint64 ticket() const { return generation; }
+    int round() const { return rounds; }
+    bool review(quint64 id, Evidence result, bool continuous) {
+        if (id != generation || state != Verifying) return false;
+        state = Reviewing;
+        return continuous && result != Evidence::Unknown;
+    }
+    void plan() { stop(); repairs = 0; state = Planning; }
+    int repairCount() const { return repairs; }
+    // Invalidate every outstanding callback and discard the previous grant before a new decision.
+    bool repair(quint64 id) {
+        if (id != generation || repairs >= 2 || (state != Planning && state != Thinking && state != Approval && state != Verifying && state != Reviewing && state != Running)) return false;
+        ++repairs;
+        ++generation;
+        pending.reset();
+        state = (state == Planning || state == Running) ? Planning : Reviewing;
+        return true;
+    }
+    bool redirect(quint64 id) {
+        if (!thinking(id)) return false;
+        ++generation;
+        state = Selecting;
+        return true;
+    }
+    bool beginRun(quint64 id) {
+        if (state != Planning || generation != id) return false;
+        state = Running;
+        return true;
+    }
+    bool running(quint64 id) const { return state == Running && generation == id; }
+    void start() { stop(); state = Selecting; repairs = rounds = 0; }
+    void stop() { ++generation; state = Idle; pending.reset(); }
+    void selected() { if (state == Selecting) state = Consent; }
+    bool observe() {
+        if (state != Consent && state != Reviewing) return false;
+        if (++rounds > 20) { stop(); return false; }
+        ++generation;
+        state = Thinking;
+        return true;
+    }
+    // Each step needs a fresh approval ticket, but only a new observation consumes a model round.
+    bool nextStep() {
+        if (state!=Reviewing) return false;
+        ++generation;
+        state=Thinking;
+        return true;
+    }
+    bool thinking(quint64 id) const { return state == Thinking && generation == id; }
+    bool propose(quint64 id, const Action &action) {
+        if (!thinking(id) || action.kind == Kind::Done || action.kind == Kind::Node || action.kind == Kind::Find || action.kind == Kind::Switch) return false;
+        pending = action;
+        state = Approval;
+        return true;
+    }
+    std::optional<Action> consume(quint64 id) {
+        if (state!=Approval || generation!=id || !pending) return {};
+        auto action=std::move(pending);
+        pending.reset();
+        state=Verifying;
+        return action;
+    }
+    template<class Driver> bool approve(quint64 id, Driver &driver) {
+        auto action=consume(id);
+        if (!action) return false;
+        if (!driver.current() || !driver.submit(*action)) { stop(); return false; }
+        return true;
+    }
+private:
+    Phase state = Idle;
+    quint64 generation = 0;
+    int rounds = 0, repairs = 0;
+    std::optional<Action> pending;
+};
+}

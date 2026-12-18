@@ -1,0 +1,10 @@
+{
+  "version": 5,
+  "configurePresets": [{
+    "name": "win-release", "generator": "Ninja",
+    "binaryDir": "${sourceDir}/build/${presetName}",
+    "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "CMAKE_PREFIX_PATH": "$env{QTDIR}"}
+  }],
+  "buildPresets": [{"name": "win-release", "configurePreset": "win-release"}],
+  "testPresets": [{"name": "win-release", "configurePreset": "win-release", "output": {"outputOnFailure": true}}]
+}
