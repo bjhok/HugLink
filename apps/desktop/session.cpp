@@ -127,8 +127,8 @@ void Session::confirm() {
 
 struct Observation { QImage source; QByteArray payload; Control focus; Tree controls; };
 void Session::observe(std::optional<Control> expected) {
-    if (!task.observe()) return finish(QStringLiteral("已达 20 轮上限"));
-    show(QStringLiteral("第 %1 / 20 轮 · 观察窗口并规划下一步 · 停止 停止").arg(task.round()));
+    if (!task.observe()) return finish(QStringLiteral("无法继续观察"));
+    show(QStringLiteral("第 %1 轮 · 观察窗口并规划下一步 · 停止 停止").arg(task.round()));
     capturing = true;
     auto watcher = new QFutureWatcher<Observation>(this);
     connect(watcher, &QFutureWatcher<Observation>::finished, this, [this, watcher, id=task.ticket()] {

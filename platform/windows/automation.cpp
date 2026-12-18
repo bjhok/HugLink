@@ -191,13 +191,16 @@ static Control inspectImpl(const Target &target, std::optional<QPoint> point, bo
     Control result;
     BOOL secret{}, enabled{}, offscreen{}, focus{};
     int pid{}, type{};
-    if (FAILED(element->get_CurrentIsPassword(&secret)) || secret) { result.blocked = true; return result; }
+    // UIA is incomplete in many applications. Only a positive password result is
+    // authoritative here. Focus and window identity are independently checked
+    // by the desktop driver before each input event.
+    if (SUCCEEDED(element->get_CurrentIsPassword(&secret)) && secret) { result.blocked = true; return result; }
     if (FAILED(element->get_CurrentProcessId(&pid)) ||
         (DWORD(pid) != target.pid && !hostedBy(api.Get(), element.Get(), target.window)) ||
         FAILED(element->get_CurrentIsEnabled(&enabled)) || !enabled ||
         FAILED(element->get_CurrentIsOffscreen(&offscreen)) || offscreen ||
         FAILED(element->get_CurrentHasKeyboardFocus(&focus)) || (!point && !focus) ||
-        FAILED(element->get_CurrentControlType(&type))) { result.blocked = true; return result; }
+        FAILED(element->get_CurrentControlType(&type))) return result;
     result.id = runtimeId(element.Get());
     result.role = roleOf(type);
     result.focused = focus;

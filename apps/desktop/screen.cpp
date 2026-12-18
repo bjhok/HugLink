@@ -82,7 +82,10 @@ void Session::readyDisplay(int retries) {
 
 void Session::observeDisplay() {
     if (!valid()) return;
-    if (!task.observe()) return finish(QStringLiteral("已达 20 步上限"));
+    const auto phase=task.phase();
+    const bool started=(phase==Task::Thinking || phase==Task::Verifying)
+        ? task.reobserve(task.ticket()) : task.observe();
+    if (!started) return finish(QStringLiteral("无法继续观察"));
     show(QStringLiteral("正在观察主屏 · 移动鼠标或 停止 停止"));
     if (bar && GetForegroundWindow()==bar)
         return finish(QStringLiteral("对话条仍在前台，未发送主屏截图，请先点击目标应用"));
@@ -109,10 +112,11 @@ void Session::captureDisplay() {
         }
         display.size=shot.size;
         display.imageSize=shot.imageSize;
-        if (shot.focus.blocked || screen::focus()!=display.origin) {
+        if (screen::focus()!=display.origin) {
             history+=QStringLiteral("前台窗口已变化，正在按当前画面重新观察。\n");
             return observeDisplay();
         }
+        if (shot.frame.isNull()) return retryDisplay(QStringLiteral("系统未能采集当前显示器画面，请重试"));
         if (shot.request.isEmpty()) return finish(QStringLiteral("主屏截图失败，未发送"));
         display.snapshot=shot.focus;
         display.frameHash=shot.hash;
@@ -128,18 +132,17 @@ void Session::captureDisplay() {
         const auto size=screen::size();
         if (size.isEmpty()) return {};
         const auto control=focus ? screen::inspectFocus(focus) : Control{};
-        if (control.blocked) return {{},{},{},control};
         const auto hints=agent && shareHints ? visibleControls(focus,size) : QString{};
-        if (screen::focus()!=focus) return {};
+        if (screen::focus()!=focus) return {{},{},{},control,size,{}};
         const auto cursor=screen::cursor();
-        if (!cursor) return {};
+        if (!cursor) return {{},{},{},control,size,{}};
         const auto source=screen::capture(QRect(QPoint{},size));
-        if (source.isNull()) return {};
+        if (source.isNull()) return {{},{},{},control,size,{}};
         auto scaled=source;
         if (size.width()>1600 || size.height()>1600) scaled=source.scaled(1600,1600,Qt::KeepAspectRatio,Qt::SmoothTransformation);
         QByteArray jpeg;
         QBuffer buffer(&jpeg);
-        if (!buffer.open(QIODevice::WriteOnly) || !scaled.save(&buffer,"JPEG",85)) return {};
+        if (!buffer.open(QIODevice::WriteOnly) || !scaled.save(&buffer,"JPEG",85)) return {source,{},{},control,size,scaled.size()};
          auto context=QStringLiteral("Primary display: %1x%2 physical pixels. Image sent to model: %3x%4 pixels. Pointer: (%5,%6) physical pixels. Use normalized coordinates for desktop actions; pixel coordinates refer to the physical display and are mapped from the image when needed.")
             .arg(size.width()).arg(size.height()).arg(scaled.width()).arg(scaled.height()).arg(cursor->x()).arg(cursor->y());
         if (last.kind==Kind::Type && verify(last,before,control)==Evidence::Inserted)

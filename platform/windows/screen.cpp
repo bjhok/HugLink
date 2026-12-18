@@ -61,9 +61,11 @@ QImage capture(QRect area) {
     QImage result;
     if (bmp) {
         const auto old=SelectObject(dst,bmp);
-        const bool ok=old && BitBlt(dst,0,0,area.width(),area.height(),dc,area.x(),area.y(),SRCCOPY|CAPTUREBLT);
-        GdiFlush();
-        if (old) SelectObject(dst,old);
+        bool ok=old && old!=HGDI_ERROR && BitBlt(dst,0,0,area.width(),area.height(),dc,area.x(),area.y(),SRCCOPY|CAPTUREBLT);
+        if (!ok && old && old!=HGDI_ERROR)
+            ok=BitBlt(dst,0,0,area.width(),area.height(),dc,area.x(),area.y(),SRCCOPY);
+        if (ok) GdiFlush();
+        if (old && old!=HGDI_ERROR) SelectObject(dst,old);
         if (ok) result=QImage(static_cast<uchar*>(data),area.width(),area.height(),QImage::Format_RGB32,
                               [](void *ptr){ DeleteObject(static_cast<HBITMAP>(ptr)); },bmp);
         else DeleteObject(bmp);

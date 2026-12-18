@@ -5,9 +5,8 @@
 #include <QJsonObject>
 
 namespace hug {
-namespace { constexpr int maxActions=8; }
 bool validScreenActions(const Actions &actions,QSize size) {
-    if (size.isEmpty() || actions.isEmpty() || actions.size()>maxActions) return false;
+    if (size.isEmpty() || actions.isEmpty()) return false;
     const QRect bounds(QPoint{},size);
     for (const auto &a:actions) {
         if (a.pointer()) {
@@ -25,7 +24,7 @@ Actions parseScreenActions(const QByteArray &content,QSize size,QSize imageSize)
     const auto obj=QJsonDocument::fromJson(content).object();
     const auto list=obj.contains("actions") ? obj.value("actions").toArray() : QJsonArray{obj};
     const bool pixels=obj.value("space").toString()=="pixels";
-    if ((obj.contains("actions") && obj.size()!=(pixels?2:1)) || list.isEmpty() || list.size()>maxActions) return {};
+    if ((obj.contains("actions") && obj.size()!=(pixels?2:1)) || list.isEmpty()) return {};
     const QSize inputSize = pixels && !imageSize.isEmpty() ? imageSize : size;
     const auto mapPoint = [&](QPoint point) {
         if (!pixels || inputSize == size || inputSize.width() <= 1 || inputSize.height() <= 1) return point;

@@ -42,8 +42,19 @@ public:
     void selected() { if (state == Selecting) state = Consent; }
     bool observe() {
         if (state != Consent && state != Reviewing) return false;
-        if (++rounds > 20) { stop(); return false; }
+        ++rounds;
         ++generation;
+        state = Thinking;
+        return true;
+    }
+    // A changed display or foreground can invalidate an observation while a
+    // response is being processed or an approved action is being checked.
+    // Start a fresh observation and invalidate callbacks from the old frame.
+    bool reobserve(quint64 id) {
+        if (id != generation || (state != Thinking && state != Verifying)) return false;
+        ++rounds;
+        ++generation;
+        pending.reset();
         state = Thinking;
         return true;
     }

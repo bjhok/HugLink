@@ -8,9 +8,9 @@ using Object=QJsonObject;
 using Array=QJsonArray;
 QByteArray compact(const Object &obj) { return QJsonDocument(obj).toJson(QJsonDocument::Compact); }
 Object message(const QString &role, const QString &text) { return {{"role",role},{"content",text}}; }
-Object function(const QString &name,const QString &description,const Object &properties,int limit) {
+Object function(const QString &name,const QString &description,const Object &properties) {
     const Object step{{"type","object"},{"required",Array{"action"}},{"properties",properties},{"additionalProperties",false}};
-    const Object steps{{"type","array"},{"minItems",1},{"maxItems",limit},{"items",step}};
+    const Object steps{{"type","array"},{"minItems",1},{"items",step}};
     const Object parameters{{"type","object"},{"required",Array{"steps"}},{"properties",Object{{"steps",steps}}},{"additionalProperties",false}};
     return {{"type","function"},{"function",Object{{"name",name},{"description",description},{"parameters",parameters}}}};
 }
@@ -19,7 +19,7 @@ const Array &tools() {
     static const Object text{{"type","string"}};
     static const Object row{{"type","array"},{"items",Object{{"type",Array{"string","number"}}}}};
     static const Array definitions{
-        function("desktop", "Perform 1-8 ordered Windows actions. Use x,y for every pointer action, toX,toY also for drag. "
+        function("desktop", "Perform ordered Windows actions. Use x,y for every pointer action, toX,toY also for drag. "
                  "Coordinates are integers normalized to 0..1000 per axis from top left. scroll dy is wheel ticks, positive down. "
                  "press text is a shortcut like primary+f, tab, enter. type text is printable, single-line. "
                  "open text must be the app name copied exactly from the user's request (Notepad, Word, Excel, WPS, Edge, Chrome, Firefox, Calculator, Paint, Browser, VS Code or Documents). "
@@ -28,16 +28,16 @@ const Array &tools() {
                  "Use open alone or with a trailing wait. wait can only be last. Inspect the new screen after navigation.",
                  {{"action",Object{{"type","string"},{"enum",Array{"open","move","click","double_click","right_click","scroll","drag","press","type","wait","box","line","label","copy_region"}}}},
                   {"x",coord},{"y",coord},{"w",coord},{"h",coord},{"toX",coord},{"toY",coord},{"text",text},
-                  {"dy",Object{{"type","integer"},{"minimum",-10},{"maximum",10}}}},8),
+                  {"dy",Object{{"type","integer"},{"minimum",-10},{"maximum",10}}}}),
         function("document", "Only for explicit requests for new local files. Final operation. Each step has title and either word text or excel rows (rectangular, first row headers). No paths or formulas.",
                  {{"action",Object{{"type","string"},{"enum",Array{"word","excel"}}}}, {"title",text},{"text",text},
-                  {"rows",Object{{"type","array"},{"items",row}}}},4)};
+                  {"rows",Object{{"type","array"},{"items",row}}}})};
     return definitions;
 }
 DesktopTurn parseSteps(Object plan,const QString &goal,QSize size) {
     DesktopTurn bad{DesktopTurn::Retry,QStringLiteral("整批未执行：请检查 steps 的动作、必填参数及范围。")};
     auto steps=plan.value("steps").toArray();
-    if (plan.size()!=1 || steps.isEmpty() || steps.size()>8) return bad;
+    if (plan.size()!=1 || steps.isEmpty()) return bad;
     DesktopTurn turn;
     const auto first=steps.first().toObject().value("action").toString();
     if (first=="label" || first=="line" || first=="box" || first=="copy_region") {

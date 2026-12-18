@@ -85,7 +85,7 @@ QString OfficeStep::extension() const {
 
 QString officeRules() {
     return QStringLiteral(
-        "仅在明确要求创建本地文件或单纯启动应用、打开网址时使用 {\"steps\":[...]}，最多 4 步。"
+        "仅在明确要求创建本地文件或单纯启动应用、打开网址时使用 {\"steps\":[...]}。"
         "只允许以下动作：1. 打开应用 {\"action\":\"open\",\"app\":\"应用名称\"}，名称必须与用户请求中明确指定的应用相同。"
         "2. 默认创建 Word 文稿 {\"action\":\"word\",\"title\":\"标题\",\"text\":\"多行正文\"}，正文不要重复标题或使用 Markdown。"
         "用户指定记事本或 TXT 时改用 action=text。创建文稿会自动保存并打开，不要先打开空记事本。"
@@ -110,7 +110,7 @@ std::optional<OfficePlan> parseOfficePlan(const QByteArray &json, const QString 
     if (json.size() > 128*1024) return {};
     const auto root = QJsonDocument::fromJson(json).object();
     const auto steps = root.value("steps").toArray();
-    if (root.size() != 1 || steps.isEmpty() || steps.size() > 4) return {};
+    if (root.size() != 1 || steps.isEmpty()) return {};
     OfficePlan plan;
     for (const auto &item : steps) {
         const auto obj = item.toObject();
