@@ -71,6 +71,7 @@ private:
         std::optional<hug::DesktopAgent> agent;
         std::unique_ptr<ScreenOverlay> overlay;
         QSize size;
+        QSize imageSize;
         QPoint cursor;
         hug::screen::Identity origin, destination, end, clicked;
         hug::Actions actions;

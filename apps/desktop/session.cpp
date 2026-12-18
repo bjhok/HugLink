@@ -184,26 +184,32 @@ void Session::send(const QByteArray &payload, quint64 id) {
         key.fill(0);
     }
     reply = network.post(req, payload);
+    auto *request = reply;
     const auto limit = (office() || exportFiles) ? 256*1024 : maxResponse;
-    reply->setReadBufferSize(limit + 1);
+    request->setReadBufferSize(limit + 1);
     const auto stream=display.agent && provider.api!=Api::Ollama ? std::make_shared<CompletionStream>() : nullptr;
     auto streaming=[stream](QNetworkReply *r) {
         return stream && r->header(QNetworkRequest::ContentTypeHeader).toString().section(';',0,0).trimmed().toLower()=="text/event-stream";
     };
-    connect(reply, &QNetworkReply::readyRead, this, [this, limit, stream, streaming] {
-        if (!streaming(reply)) {
-            if (reply->bytesAvailable()>limit) finish(QStringLiteral("模型响应过大，已停止"));
+    connect(request, &QNetworkReply::readyRead, this, [this, request, limit, stream, streaming] {
+        if (reply != request || request->isFinished()) return;
+        if (!streaming(request)) {
+            if (request->bytesAvailable()>limit) finish(QStringLiteral("模型响应过大，已停止"));
             return;
         }
-        if (!stream->feed(reply->readAll())) return finish(QStringLiteral("流式响应损坏或超限，未执行此轮动作"));
+        if (!stream->feed(request->readAll())) return finish(QStringLiteral("流式响应损坏或超限，未执行此轮动作"));
         if (!stream->partial().isEmpty() && shown.elapsed()>100)
             show(QStringLiteral("生成中 · 停止 停止\n")+stream->partial().left(2000));
     });
-    QTimer::singleShot(90000, reply, [this, id] {
-        if (task.ticket() == id && reply) finish(QStringLiteral("模型超时，已停止"));
+    QTimer::singleShot(90000, request, [this, id, request] {
+        if (reply == request && task.ticket() == id) finish(QStringLiteral("模型超时，已停止"));
     });
-    connect(reply, &QNetworkReply::finished, this, [this, id, stream, streaming] {
-        auto result = reply;
+    connect(request, &QNetworkReply::finished, this, [this, request, id, stream, streaming] {
+        if (reply != request) {
+            request->deleteLater();
+            return;
+        }
+        auto result = request;
         reply = nullptr;
         result->deleteLater();
         if (task.ticket() != id || !valid()) return;

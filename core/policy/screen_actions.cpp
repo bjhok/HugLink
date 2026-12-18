@@ -20,17 +20,28 @@ bool validScreenActions(const Actions &actions,QSize size) {
     }
     return true;
 }
-Actions parseScreenActions(const QByteArray &content,QSize size) {
+Actions parseScreenActions(const QByteArray &content,QSize size,QSize imageSize) {
     if (content.size()>32768) return {};
     const auto obj=QJsonDocument::fromJson(content).object();
     const auto list=obj.contains("actions") ? obj.value("actions").toArray() : QJsonArray{obj};
     const bool pixels=obj.value("space").toString()=="pixels";
     if ((obj.contains("actions") && obj.size()!=(pixels?2:1)) || list.isEmpty() || list.size()>maxActions) return {};
+    const QSize inputSize = pixels && !imageSize.isEmpty() ? imageSize : size;
+    const auto mapPoint = [&](QPoint point) {
+        if (!pixels || inputSize == size || inputSize.width() <= 1 || inputSize.height() <= 1) return point;
+        return QPoint(qRound(point.x() * (size.width()-1) / double(inputSize.width()-1)),
+                      qRound(point.y() * (size.height()-1) / double(inputSize.height()-1)));
+    };
     Actions result;
     for (const auto &step:list) {
-        const auto a=parseAction(QJsonDocument(step.toObject()).toJson(QJsonDocument::Compact),size,pixels);
+        const auto a=parseAction(QJsonDocument(step.toObject()).toJson(QJsonDocument::Compact),inputSize,pixels);
         if (!a) return {};
-        result.append(*a);
+        auto mapped=*a;
+        if (mapped.pointer()) {
+            mapped.point=mapPoint(mapped.point);
+            if (mapped.kind==Kind::Drag) mapped.end=mapPoint(mapped.end);
+        }
+        result.append(mapped);
     }
     if (!validScreenActions(result,size)) return {};
     return result;

@@ -1,10 +1,15 @@
 #include "session.h"
+#include <windows.h>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QWindow>
 
 int main(int argc, char **argv) {
+    // Keep Win32 screen, cursor, capture and Qt window coordinates in the same
+    // physical-pixel space on high-DPI and mixed-DPI desktops.
+    if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
+        SetProcessDPIAware();
     QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName("HugLink");
     QCoreApplication::setApplicationName("HugLink");

@@ -12,7 +12,7 @@
 
 using namespace hug;
 namespace {
-struct Shot { QImage frame; QByteArray request, hash; Control focus; QSize size; };
+struct Shot { QImage frame; QByteArray request, hash; Control focus; QSize size, imageSize; };
 QString visibleControls(screen::Identity focus,QSize size) {
     if (!focus) return {};
     auto target=Target::bind(focus.window);
@@ -108,6 +108,7 @@ void Session::captureDisplay() {
             return observeDisplay();
         }
         display.size=shot.size;
+        display.imageSize=shot.imageSize;
         if (shot.focus.blocked || screen::focus()!=display.origin) {
             history+=QStringLiteral("前台窗口已变化，正在按当前画面重新观察。\n");
             return observeDisplay();
@@ -139,17 +140,17 @@ void Session::captureDisplay() {
         QByteArray jpeg;
         QBuffer buffer(&jpeg);
         if (!buffer.open(QIODevice::WriteOnly) || !scaled.save(&buffer,"JPEG",85)) return {};
-        auto context=QStringLiteral("Primary display: %1x%2 physical pixels. Pointer: (%3,%4) physical pixels.")
-            .arg(size.width()).arg(size.height()).arg(cursor->x()).arg(cursor->y());
+         auto context=QStringLiteral("Primary display: %1x%2 physical pixels. Image sent to model: %3x%4 pixels. Pointer: (%5,%6) physical pixels. Use normalized coordinates for desktop actions; pixel coordinates refer to the physical display and are mapped from the image when needed.")
+            .arg(size.width()).arg(size.height()).arg(scaled.width()).arg(scaled.height()).arg(cursor->x()).arg(cursor->y());
         if (last.kind==Kind::Type && verify(last,before,control)==Evidence::Inserted)
             context+=QStringLiteral(" 已读回新增文字。 ");
         const auto hash=QCryptographicHash::hash(jpeg,QCryptographicHash::Sha256);
         if (agent) {
             if (!control.role.isEmpty()) context+=" Focus role: "+control.role;
             if (!previousHash.isEmpty()) context+=hash==previousHash?" Screen unchanged.":" Screen changed; verify outcome.";
-            return {source,agent->request(p,jpeg,context+hints),hash,control,size};
+             return {source,agent->request(p,jpeg,context+hints),hash,control,size,scaled.size()};
         }
-        return {source,p.request(intent,prior,jpeg,control.role,context,true,true),hash,control,size};
+        return {source,p.request(intent,prior,jpeg,control.role,context,true,true),hash,control,size,scaled.size()};
     }));
 }
 
@@ -222,7 +223,7 @@ void Session::displayReply(const QByteArray &content) {
     const auto obj=QJsonDocument::fromJson(content).object();
     if (obj.size()==1 && obj.value("action").toString()=="wait") return waitDisplay();
     display.waits=0;
-    submitBatch(parseScreenActions(content,display.size));
+    submitBatch(parseScreenActions(content,display.size,display.imageSize));
 }
 
 void Session::submitBatch(Actions actions) {

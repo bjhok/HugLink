@@ -46,11 +46,16 @@ std::vector<INPUT> inputSequence(const Action &a, QRect client, QRect desktop) {
     } else if (a.pointer()) {
         const QPoint start = client.topLeft()+a.point, end = client.topLeft()+a.end;
         if (!client.contains(start) || !desktop.contains(start)) return {};
+        const auto normalize = [&](int value, int origin, int extent) -> LONG {
+            if (extent <= 1) return 0;
+            const auto offset = qBound<qint64>(0, qint64(value) - origin, qint64(extent - 1));
+            return LONG((offset * 65535 + (extent - 1) / 2) / (extent - 1));
+        };
         auto move = [&](QPoint p) {
             INPUT event{};
             event.type = INPUT_MOUSE;
-            event.mi.dx = LONG((qint64(p.x()-desktop.x())*65536 + desktop.width()/2)/desktop.width());
-            event.mi.dy = LONG((qint64(p.y()-desktop.y())*65536 + desktop.height()/2)/desktop.height());
+            event.mi.dx = normalize(p.x(), desktop.x(), desktop.width());
+            event.mi.dy = normalize(p.y(), desktop.y(), desktop.height());
             event.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE_NOCOALESCE;
             seq.push_back(event);
         };
