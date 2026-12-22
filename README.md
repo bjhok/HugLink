@@ -68,7 +68,7 @@ Windows 桌面 Computer Use 对话条。Qt 6.5 / C++20。主界面不再提供�
 call tools\build-package.cmd
 ```
 
-脚本复用 `build\win-release` 完整重编主程序和自动化测试，三组测试通过后才更新仓库根目录的 `dist\HugLink.exe` 和运行依赖。打包前请退出正在运行的 dist 版本。`dist/` 与 `build/` 均由 Git 忽略。分发时复制整个 `dist` 目录。只需重新打包已有的 EXE 时，运行 `call tools\package.cmd`。Qt 安装目录不在 `C:\Qt\6.5.3\msvc2019_64` 时，先设置 `QTDIR` 指向你的 Qt MSVC x64 目录。
+脚本复用 `build\win-release` 完整重编主程序和自动化测试，三组测试通过后更新仓库根目录的 `dist\HugLink.exe` 和运行依赖；这是唯一的构建打包入口，传入目录参数可改为输出到其他位置，例如 `call tools\build-package.cmd D:\HugLink-dist`。打包前请退出正在运行的 dist 版本。`dist/` 与 `build/` 均由 Git 忽略。分发时复制整个 `dist` 目录。Qt 安装目录不在 `C:\Qt\6.5.3\msvc2019_64` 时，先设置 `QTDIR` 指向你的 Qt MSVC x64 目录。
 
 原生包需要 VC++ 2015–2022 x64 运行时。MinGW 构建保留基础截图模式，不提供原生 UIA / WGC 开关。不要混用编译器缓存。`HugLink.exe --smoke` 加载界面后自动退出，不启动会话。CTest 使用假驱动、合成图和模拟响应，不会发送真实键鼠事件。`window_flow` 用模拟桌面和本地模拟模型验证双窗口切换、滚动、错误重规划、文件导出和取消。`office_flow` 在离屏 QML 界面模拟回车，调用本机模拟模型服务，将文件写入临时目录，验证结果打开请求，不实际启动办公应用。
 
