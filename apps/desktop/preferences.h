@@ -11,21 +11,28 @@ class Preferences final : public QObject {
     Q_PROPERTY(bool custom READ custom NOTIFY edited)
     Q_PROPERTY(bool remote READ remote NOTIFY edited)
     Q_PROPERTY(bool keySaved READ keySaved NOTIFY edited)
-    Q_PROPERTY(bool firstFrame READ firstFrame NOTIFY edited)
-    Q_PROPERTY(bool primary READ primary NOTIFY edited)
-    Q_PROPERTY(bool desktop READ desktop NOTIFY edited)
-    Q_PROPERTY(bool automatic READ automatic NOTIFY edited)
-    Q_PROPERTY(int accessMode READ accessMode NOTIFY edited)
-    Q_PROPERTY(bool openFiles READ openFiles NOTIFY edited)
-    Q_PROPERTY(bool gpu READ gpu NOTIFY edited)
-    Q_PROPERTY(bool selection READ selection NOTIFY edited)
+    Q_PROPERTY(bool firstFrame READ firstFrame NOTIFY optionsChanged)
+    Q_PROPERTY(int pointerSpeed READ pointerSpeed NOTIFY optionsChanged)
+    Q_PROPERTY(bool liveScreen READ liveScreen NOTIFY optionsChanged)
+    Q_PROPERTY(bool controlHints READ controlHints NOTIFY optionsChanged)
+    Q_PROPERTY(bool verifyClicks READ verifyClicks NOTIFY optionsChanged)
+    Q_PROPERTY(bool primary READ primary NOTIFY optionsChanged)
+    Q_PROPERTY(bool desktop READ desktop NOTIFY optionsChanged)
+    Q_PROPERTY(bool automatic READ automatic NOTIFY optionsChanged)
+    Q_PROPERTY(int accessMode READ accessMode NOTIFY optionsChanged)
+    Q_PROPERTY(bool openFiles READ openFiles NOTIFY optionsChanged)
+    Q_PROPERTY(bool gpu READ gpu NOTIFY optionsChanged)
+    Q_PROPERTY(bool selection READ selection NOTIFY optionsChanged)
     Q_PROPERTY(QString label READ label NOTIFY saved)
     Q_PROPERTY(QString feedback READ feedback NOTIFY edited)
 public:
     struct Profile {
         hug::Provider provider;
         int index = 2;
-        bool firstFrame = false, primary = false, desktop = false, automatic = true, openFiles = true, gpu = false, selection = false;
+        int pointerSpeed = 1;
+        bool controlHints = false;
+        bool verifyClicks = false;
+        bool liveScreen = false, firstFrame = false, primary = false, desktop = false, automatic = true, openFiles = true, gpu = false, selection = false;
     };
     Preferences();
     const Profile &profile() const { return current; }
@@ -35,6 +42,10 @@ public:
     bool remote() const { return index()!=0; }
     bool custom() const { return index()!=2; }
     bool firstFrame() const { return draft.firstFrame; }
+    int pointerSpeed() const { return draft.pointerSpeed; }
+    bool liveScreen() const { return draft.liveScreen; }
+    bool controlHints() const { return draft.controlHints; }
+    bool verifyClicks() const { return draft.verifyClicks; }
     bool primary() const { return draft.primary; }
     bool desktop() const { return draft.desktop; }
     bool automatic() const { return draft.automatic; }
@@ -49,9 +60,11 @@ public:
     Q_INVOKABLE void choose(int index);
     Q_INVOKABLE void configureKey(const QString &url);
     Q_INVOKABLE bool save(const QString &url, const QString &model, bool desktop, bool automatic,
-                          bool openFiles, bool gpu, bool selection, bool primary=false, bool firstFrame=false);
+                          bool openFiles, bool gpu, bool selection, bool primary=false, bool firstFrame=false, bool liveScreen=false, int pointerSpeed=1, bool controlHints=false,
+                          bool verifyClicks=false);
 signals:
     void edited();
+    void optionsChanged();
     void saved();
 private:
     void notify(const QString &status = {});

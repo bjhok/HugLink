@@ -1,13 +1,9 @@
 #include "apps.h"
 #include <QDir>
 #include <QFileInfo>
-#include <QProcess>
+#include <QLocale>
 #include <QSettings>
-#include <QDesktopServices>
-#include <QStandardPaths>
 #include <windows.h>
-#include <shellapi.h>
-#include <QUrl>
 
 namespace hug {
 namespace {
@@ -56,54 +52,48 @@ QString applicationPath(OfficeTool tool) {
     default: return {};
     }
 }
-bool openDesktopApplication(OfficeTool tool) {
-    if (tool == OfficeTool::Browser) return searchWindowsApplication(QStringLiteral("browser"));
-    QString name;
+// A browser tab or document title mentioning the app is not its process.
+bool matchesExecutable(const QString &file, OfficeTool tool, const QString &name) {
+    const auto exe=file.toLower();
     switch (tool) {
-    case OfficeTool::Notepad: name=QStringLiteral("Notepad"); break;
-    case OfficeTool::Calculator: name=QStringLiteral("Calculator"); break;
-    case OfficeTool::Paint: name=QStringLiteral("Paint"); break;
-    case OfficeTool::OpenWord: name=QStringLiteral("Word"); break;
-    case OfficeTool::OpenExcel: name=QStringLiteral("Excel"); break;
-    case OfficeTool::Wps: name=QStringLiteral("WPS Office"); break;
-    case OfficeTool::Edge: name=QStringLiteral("Microsoft Edge"); break;
-    case OfficeTool::Chrome: name=QStringLiteral("Google Chrome"); break;
-    case OfficeTool::Firefox: name=QStringLiteral("Mozilla Firefox"); break;
-    case OfficeTool::Code: name=QStringLiteral("Visual Studio Code"); break;
+    case OfficeTool::OpenWord: return exe=="winword.exe";
+    case OfficeTool::OpenExcel: return exe=="excel.exe";
+    case OfficeTool::Wps: return exe=="wps.exe" || exe=="et.exe" || exe=="wpp.exe";
+    case OfficeTool::Notepad: return exe=="notepad.exe";
+    case OfficeTool::Calculator: return exe=="calculatorapp.exe" || exe=="calculator.exe" || exe=="calc.exe";
+    case OfficeTool::Paint: return exe=="mspaint.exe";
+    case OfficeTool::Code: return exe=="code.exe";
+    case OfficeTool::Browser: return exe=="chrome.exe" || exe=="msedge.exe" || exe=="firefox.exe" || exe=="brave.exe" || exe=="opera.exe";
+    case OfficeTool::Chrome: return exe=="chrome.exe";
+    case OfficeTool::Edge: return exe=="msedge.exe";
+    case OfficeTool::Firefox: return exe=="firefox.exe";
+    case OfficeTool::OpenApplication: {
+        const auto label=name.toLower();
+        if (label=="微信" || label=="wechat" || label=="weixin") return exe=="wechat.exe" || exe=="weixin.exe";
+        if (label=="飞书") return exe=="feishu.exe" || exe=="lark.exe";
+        if (label=="钉钉") return exe=="dingtalk.exe";
+        if (label=="企业微信") return exe=="wxwork.exe";
+        return !label.isEmpty() && (exe==label+".exe" || exe==label.simplified().remove(' ')+".exe");
+    }
     default: return false;
     }
-    return searchWindowsApplication(name);
 }
-bool searchWindowsApplication(const QString &name) {
-    if (name.trimmed().isEmpty() || name.size() > 64) return false;
-    struct Match { QString name; HWND window{}; } match{name.trimmed(),nullptr};
-    EnumWindows([](HWND window,LPARAM value) -> BOOL {
-        auto &search=*reinterpret_cast<Match *>(value);
-        if (!IsWindowVisible(window) || window==GetShellWindow()) return TRUE;
-        wchar_t title[512]{};
-        const auto length=GetWindowTextW(window,title,512);
-        if (!length) return TRUE;
-        const auto text=QString::fromWCharArray(title,length).trimmed();
-        if (text.compare(search.name,Qt::CaseInsensitive)==0 || text.contains(search.name,Qt::CaseInsensitive))
-            search.window=window;
-        return search.window ? FALSE : TRUE;
-    },reinterpret_cast<LPARAM>(&match));
-    if (match.window) {
-        if (IsIconic(match.window)) ShowWindowAsync(match.window,SW_RESTORE);
-        if (SetForegroundWindow(match.window) || GetForegroundWindow()==match.window) return true;
+QString searchQuery(OfficeTool tool,const QString &name) {
+    const bool zh=QLocale::system().language()==QLocale::Chinese;
+    switch (tool) {
+    case OfficeTool::Notepad: return zh ? QStringLiteral("记事本") : QStringLiteral("Notepad");
+    case OfficeTool::Calculator: return zh ? QStringLiteral("计算器") : QStringLiteral("Calculator");
+    case OfficeTool::Paint: return zh ? QStringLiteral("画图") : QStringLiteral("Paint");
+    case OfficeTool::OpenWord: return "Word";
+    case OfficeTool::OpenExcel: return "Excel";
+    case OfficeTool::Wps: return "WPS Office";
+    case OfficeTool::Browser:
+    case OfficeTool::Edge: return "Microsoft Edge";
+    case OfficeTool::Chrome: return "Google Chrome";
+    case OfficeTool::Firefox: return "Mozilla Firefox";
+    case OfficeTool::Code: return "Visual Studio Code";
+    case OfficeTool::OpenApplication: return name;
+    default: return {};
     }
-    QList<INPUT> events;
-    auto key=[&](WORD vk,bool up=false) { INPUT i{}; i.type=INPUT_KEYBOARD; i.ki.wVk=vk; if(up)i.ki.dwFlags=KEYEVENTF_KEYUP; events.append(i); };
-    key(VK_LWIN); key('S'); key('S',true); key(VK_LWIN,true);
-    if (SendInput(UINT(events.size()),events.data(),sizeof(INPUT))!=UINT(events.size())) return false;
-    Sleep(450);
-    events.clear();
-    for (QChar ch:name) {
-        INPUT i{}; i.type=INPUT_KEYBOARD; i.ki.wScan=ch.unicode(); i.ki.dwFlags=KEYEVENTF_UNICODE; events.append(i);
-        i.ki.dwFlags|=KEYEVENTF_KEYUP; events.append(i);
-    }
-    key(VK_RETURN);
-    key(VK_RETURN,true);
-    return SendInput(UINT(events.size()),events.data(),sizeof(INPUT))==UINT(events.size());
 }
 }

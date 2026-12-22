@@ -1,14 +1,20 @@
 #pragma once
 #include <QElapsedTimer>
 #include "preferences.h"
+#include "core/agent/frame_gate.h"
+#include "core/agent/pointer_motion.h"
+#include "core/agent/progress.h"
 #include "overlay.h"
 #include "core/agent/desktop_agent.h"
 #include "core/policy/screen_actions.h"
 #include "platform/windows/screen.h"
 #include "platform/windows/foreground.h"
 #include <functional>
+#include <atomic>
 #include <QNetworkAccessManager>
 #include <QTimer>
+#include <QScreen>
+#include <QWindow>
 #include <QQuickImageProvider>
 #include "core/policy/patch.h"
 #include "core/agent/task.h"
@@ -16,6 +22,8 @@
 #include "core/agent/provider.h"
 #include "platform/windows/automation.h"
 #include "platform/windows/frames.h"
+
+class InputGuard;
 
 class Preview final : public QQuickImageProvider {
 public:
@@ -32,6 +40,10 @@ class Session final : public QObject {
     Q_PROPERTY(bool nativeFeatures READ nativeFeatures CONSTANT)
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool active READ active NOTIFY changed)
+    Q_PROPERTY(bool canPause READ canPause NOTIFY changed)
+    Q_PROPERTY(bool stopHotkey READ stopHotkey NOTIFY changed)
+    Q_PROPERTY(QString screenStatus READ screenStatus NOTIFY changed)
+    Q_PROPERTY(bool paused READ paused NOTIFY changed)
     Q_PROPERTY(bool awaitingApproval READ awaitingApproval NOTIFY changed)
 public:
     Q_PROPERTY(QString previewUrl READ previewUrl NOTIFY changed)
@@ -45,6 +57,7 @@ public:
     Q_INVOKABLE void openResults();
     QStringList resultNames() const;
     bool active() const { return task.phase() != hug::Task::Idle; }
+    Q_INVOKABLE QScreen *monitor(QWindow *window) const { return window ? window->screen() : nullptr; }
     void setBar(HWND handle) { bar=handle; }
     bool controlling() const { return active() && !officeMode; }
     bool nativeFeatures() const { return hug::WindowFrames::nativeAvailable(); }
@@ -53,7 +66,13 @@ public:
     Q_INVOKABLE void clearChat();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void confirm();
-    bool awaitingApproval() const { return active() && task.phase()==hug::Task::Approval; }
+    Q_INVOKABLE void resume();
+    Q_INVOKABLE void pause();
+    bool canPause() const { return display.watching && !paused() && !officeMode; }
+    bool stopHotkey() const { return emergencyKey; }
+    QString screenStatus() const;
+    bool paused() const { return task.phase()==hug::Task::Paused; }
+    bool awaitingApproval() const { return active() && needsApproval; }
 signals:
     void submitted();
     void changed();
@@ -63,40 +82,84 @@ private:
     bool office() const { return officeMode; }
     bool deepSeek() const { return provider.api == hug::Api::DeepSeek; }
     HWND bar{};
-    bool parked=false;
-    void parkBar();
+    bool clearPointerPath();
     void restoreBar();
     struct ScreenRun {
-        bool active=false, watching=false, waitAfter=false;
+        bool active=false, watching=false, waitAfter=false, locating=false;
+        bool barExcluded=false;
+        qint64 pauseStart=0, pausedMs=0;
+        std::optional<QPoint> savedBar;
+        QPoint movedBar;
         std::optional<hug::DesktopAgent> agent;
         std::unique_ptr<ScreenOverlay> overlay;
         QSize size;
         QSize imageSize;
+        hug::FrameGate gate;
+        int observations=0, staleTurns=0;
+        bool stale=false, needsRefocus=false;
         QPoint cursor;
-        hug::screen::Identity origin, destination, end, clicked;
+        hug::PointerMotion motion;
+        QElapsedTimer moving;
+        bool resuming=false;
+        qint64 quietUntil=0;
+        int quietMs=240;
+        hug::Patch effectPatch;
+        hug::Control effectControl;
+        std::optional<hug::Action> effectAction;
+        hug::screen::Identity effectFocus;
+        hug::screen::Identity origin, destination, end, clicked, lastClickWindow;
+        hug::Patch lastClick;
+        QList<hug::Node> listed;
+        QString expectedControl;
         hug::Actions actions;
         int index=0, offset=0, submitted=0, waits=0;
         hug::Control snapshot;
-        QString lastBatch;
+        QString batch, lastBatch, openedApp;
         QByteArray lastFrameHash, frameHash;
     } display;
+    hug::Screenshot shotView;
+    int shotSerial=0, lookRequests=0;
+    std::optional<QPoint> inspectCenter;
+    QList<int> shownNodes;
+    void lookAgain(std::optional<QPoint> center);
+    hug::Progress progress;
+    std::optional<hug::Action> windowEffect;
+    hug::Evidence windowEvidence=hug::Evidence::Unknown;
+    void finishObservation(const QString &answer,bool done=false);
     void startDisplay();
     void readyDisplay(int retries);
     void observeDisplay();
     void captureDisplay();
+    void monitorFrames(int settleMs=0);
+    void sampleFrame(quint64 epoch, quint64 ticket, bool settling);
+    void stopFrames();
+    // Worker threads check the shared epoch before taking pixels, without
+    // retaining Session or dereferencing it after cancellation.
+    std::shared_ptr<std::atomic<quint64>> frameEpoch=std::make_shared<std::atomic<quint64>>(0);
+    bool sampling=false;
+    void abortRequest();
     void toolReply(const QByteArray &response);
     void submitBatch(hug::Actions actions);
     void waitDisplay();
     void displayReply(const QByteArray &content);
     void retryDisplay(const QString &reason);
+    void pauseDisplay(const QString &reason);
+    void waitForResume(int attempts);
     void advanceDisplay();
     void reviewDisplay();
     void commitDisplay();
+    void verifyPointer(quint64 id, int retries);
+    void movePointer(quint64 id);
+    void verifyHoveredClick(quint64 id,int retries=2,QImage prior={});
     void injectDisplay();
     void displaySubmitted();
     void desktopTurn(std::optional<hug::OfficeTool> additional = {});
-    void launchAndContinue(hug::OfficeTool tool);
-    void waitForLaunch(hug::OfficeTool tool, int attempts);
+    void launchAndObserve(hug::OfficeTool tool,const QString &name);
+    void openDisplay(hug::OfficeTool tool,const QString &name);
+    using Opened = std::function<void()>;
+    void openApplication(hug::OfficeTool tool, const QString &name, Opened done);
+    void waitForSearch(const QString &query, int attempts, Opened submitted);
+    void waitForLaunch(hug::OfficeTool tool, const QString &name, int attempts, Opened done);
     void planTurn(quint64 id);
     bool handleConversation(const QByteArray &content);
     void rememberTurn(const QString &answer);
@@ -118,7 +181,10 @@ private:
     QList<hug::WindowChoice> scope;
     int activeWindow = 0;
     hug::Tree tree;
-    QString query, nodeId;
+    QString query;
+    std::optional<hug::Node> windowNode;
+    int lastWindowClick=-1;
+    hug::Patch lastWindowPatch;
     QStringList committed;
     hug::Patch endPatch;
     void releaseSource();
@@ -142,11 +208,16 @@ private:
     Preview *images;
     QImage frame;
     hug::Patch patch;
-    void send(const QByteArray &payload, quint64 ticket);
-    void show(const QString &text);
+    void send(const QByteArray &payload, quint64 ticket, bool checkingPoint=false);
+    bool needsApproval = false;
+    void show(const QString &text, bool approval = false);
     void finish(const QString &text);
     bool valid();
+    std::shared_ptr<InputGuard> inputGuard;
+    bool emergencyKey=false;
     bool installInputGuard();
+    void syncInput();
+    bool externalInput();
     void removeInputGuard();
     hug::Task task;
     std::optional<hug::Target> target;

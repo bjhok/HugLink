@@ -16,11 +16,19 @@
 #include <QThread>
 #include <cstdio>
 
+// Exercise a modern Windows edit control with built-in Ctrl+A support.
+#ifdef _MSC_VER
+#pragma comment(linker,"/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
+#endif
+
 namespace {
 HWND editor{};
 WNDPROC editProcedure{};
 LRESULT CALLBACK verifyMouse(HWND hwnd,UINT message, WPARAM w,LPARAM l) {
     if (message==WM_LBUTTONDOWN) { puts("verified-click"); fflush(stdout); }
+    if (message==WM_KEYDOWN && w=='A' && (GetKeyState(VK_CONTROL)&0x8000)) {
+        puts("verified-ctrl-a"); fflush(stdout);
+    }
     return CallWindowProcW(editProcedure,hwnd,message,w,l);
 }
 LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
@@ -154,7 +162,10 @@ int main(int argc,char **argv) {
                 (primary && WindowFromPoint(center)!=field)) { session.cancel(); return; }
             ++round;
             QJsonObject response;
-            if (primary) {
+            if (primary && visual && obj["messages"].toArray().first().toObject()["content"].toString().contains("on_target")) {
+                --round;
+                response["content"]=R"({"on_target":true})";
+            } else if (primary) {
                 if (!visual || obj["tools"].toArray().isEmpty()) { session.cancel(); return; }
                 const auto turns=obj["messages"].toArray();
                 if (round>1 && (turns.size()<2 || turns[turns.size()-2].toObject()["tool_name"].toString()!="desktop")) {
@@ -164,11 +175,11 @@ int main(int argc,char **argv) {
                 const int x=qRound(pt.x()*1000.0/(size.width()-1)), y=qRound(pt.y()*1000.0/(size.height()-1));
                 QJsonArray actions;
                 if (round==1) {
-                    actions.append(QJsonObject{{"action","move"},{"x",x},{"y",y}});
                     actions.append(QJsonObject{{"action","click"},{"x",x},{"y",y}});
+                } else if (round==2) {
                     actions.append(QJsonObject{{"action","type"},{"text","HugLink 42"}});
-                } else if (round==2) actions.append(QJsonObject{{"action","press"},{"text","primary+a"}});
-                else if (round==3) response["content"]="verified";
+                } else if (round==3) actions.append(QJsonObject{{"action","press"},{"text","primary+a"}});
+                else if (round==4) response["content"]="verified";
                 else { session.cancel(); return; }
                 if (!actions.isEmpty()) {
                     const QJsonObject fn{{"name","desktop"},{"arguments",QJsonObject{{"steps",actions}}}};
@@ -200,14 +211,17 @@ int main(int argc,char **argv) {
         const auto actual=hug::screen::cursor();
         const auto atTarget=actual && (pt-*actual).manhattanLength()<=8 && WindowFromPoint({actual->x(),actual->y()})==field;
         DWORD_PTR range{};
-        const bool selected=done && round==3 && session.status()=="verified" &&
-            SendMessageTimeoutW(field,EM_GETSEL,0,0,SMTO_ABORTIFHUNG,200,&range) && LOWORD(range)==0 && HIWORD(range)==10;
+        const bool read=SendMessageTimeoutW(field,EM_GETSEL,0,0,SMTO_ABORTIFHUNG,200,&range)!=0;
+        const bool selected=done && round==4 && session.status()=="verified" &&
+            read && LOWORD(range)==0 && HIWORD(range)==10;
+        printf("rounds=%d done=%d selection=%u..%u\n",round,int(done),unsigned(LOWORD(range)),unsigned(HIWORD(range)));
         if (fixtureWindow()==fixtureHandle) PostMessageW(fixtureHandle,WM_CLOSE,0,0);
         child.waitForFinished(2000);
         const auto log=child.readAllStandardOutput();
         const bool clicked=log.contains("verified-click"), written=log.contains("verified-input");
-        printf("primary: moved=%d clicked=%d typed=%d selected=%d\n",int(atTarget),clicked,written,selected);
-        return atTarget && clicked && written && selected ? 0 : 13;
+        const bool chord=log.contains("verified-ctrl-a");
+        printf("primary: moved=%d clicked=%d typed=%d ctrl-a=%d selected=%d\n",int(atTarget),clicked,written,chord,selected);
+        return atTarget && clicked && written && chord && selected ? 0 : 13;
     }
     if (!ScreenToClient(fixtureHandle,&center)) return 10;
     const QPoint point(center.x,center.y);

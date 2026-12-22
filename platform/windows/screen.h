@@ -14,6 +14,7 @@ std::optional<QPoint> cursor();
 bool held();
 Identity focus();
 Identity hit(QPoint p);
+bool canScroll(Identity origin,Identity destination);
 Control inspectPoint(Identity expected,QPoint point);
 Control inspectFocus(Identity expected);
 QImage capture(QRect area);

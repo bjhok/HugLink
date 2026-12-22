@@ -13,7 +13,7 @@ struct ScreenMark {
 };
 // Only native tool calls can produce executable steps. Plain assistant text is inert.
 struct DesktopTurn {
-    enum Type { Error, Retry, Answer, Input, Open, Wait, Export, Mark, Copy } type=Error;
+    enum Type { Error, Retry, Answer, Input, Open, Wait, Export, Mark, Copy, Inspect } type=Error;
     QString text;
     Actions actions;
     std::optional<OfficeTool> app;
@@ -21,17 +21,19 @@ struct DesktopTurn {
     bool waitAfter=false;
     QList<ScreenMark> marks;
     QRect crop;
+    QPoint inspection;
 };
 
 class DesktopAgent {
 public:
     DesktopAgent(const QString &goal, const QJsonArray &conversation);
     QByteArray request(const Provider &, const QByteArray &jpeg, const QString &observation) const;
-    DesktopTurn receive(Api api, const QByteArray &response, QSize size);
-    void complete(const QString &result);
+    DesktopTurn receive(Api api, const QByteArray &response, QSize size,const QList<Node> &listed={},const Screenshot &shot={});
+    bool complete(const QString &result);
 private:
     QString goal;
     QJsonArray messages;
+    qsizetype transcriptStart=0;
     QSet<QString> seen;
     QString pending;
 };

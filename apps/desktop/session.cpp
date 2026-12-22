@@ -55,15 +55,24 @@ bool Session::eventFilter(QObject *object, QEvent *event) {
     }
     return QObject::eventFilter(object, event);
 }
-void Session::show(const QString &text) {
+void Session::show(const QString &text, bool approval) {
+    needsApproval = approval;
     message = text;
     shown.restart();
     emit changed();
 }
 void Session::finish(const QString &text) {
     rememberTurn(text);
+    stopFrames();
     restoreBar();
     display={};
+    progress={};
+    shotView={};
+    inspectCenter.reset();
+    shownNodes.clear();
+    lookRequests=0;
+    windowEffect.reset();
+    windowEvidence=Evidence::Unknown;
     previous.reset();
     task.stop();
     releaseSource();
@@ -71,7 +80,9 @@ void Session::finish(const QString &text) {
     scope.clear();
     activeWindow = 0;
     tree = {};
-    nodeId.clear();
+    windowNode.reset();
+    lastWindowClick=-1;
+    lastWindowPatch={};
     query.clear();
     endPatch = {};
     committed.clear();
@@ -84,6 +95,14 @@ void Session::finish(const QString &text) {
     guard.stop();
     guard.setInterval(100);
     removeInputGuard();
+    abortRequest();
+    plan.clear();
+    goal.clear();
+    history.clear();
+    preview.clear();
+    show(text);
+}
+void Session::abortRequest() {
     if (reply) {
         auto old = reply;
         reply = nullptr;
@@ -91,18 +110,26 @@ void Session::finish(const QString &text) {
         old->abort();
         old->deleteLater();
     }
-    plan.clear();
-    goal.clear();
-    history.clear();
-    preview.clear();
-    show(text);
 }
 void Session::cancel() {
     if (active()) finish(QStringLiteral("已停止 · 已提交的输入或文件不会自动撤销"));
 }
 bool Session::valid() {
     if (!active()) return false;
-    if (budget.hasExpired(300000)) finish(QStringLiteral("已达 5 分钟上限"));
+    if (paused()) return false;
+    if (canPause() && externalInput()) {
+        if (display.resuming) {
+            display.quietUntil=budget.elapsed()+display.quietMs;
+            return true;
+        }
+        pauseDisplay(QStringLiteral("检测到你在操作电脑，已暂停。准备好后点「继续」重新观察。"));
+        return false;
+    }
+    // A switch away and back invalidates a pending decision even when the
+    // same HWND has focus again by the time the network reply arrives.
+    if (display.watching && reply && (screen::size()!=display.size || screen::focus()!=display.origin))
+        display.stale=true;
+    if (budget.hasExpired(300000 + display.pausedMs)) finish(QStringLiteral("已达 5 分钟上限"));
     else if (!display.watching && target && !target->current(task.phase() != Task::Reviewing && task.phase() != Task::Verifying))
         finish(QStringLiteral("目标或焦点已变化，任务停止，请核对结果"));
     return active();
@@ -118,17 +145,37 @@ void Session::confirm() {
     case Task::Reviewing:
         return nextRound();
     case Task::Approval:
-        if (display.active) return commitDisplay();
+        if (display.active) { syncInput(); return commitDisplay(); }
         if (!capturing) checkBefore();
         return;
     default: return;
     }
 }
 
-struct Observation { QImage source; QByteArray payload; Control focus; Tree controls; };
+struct Observation { QImage source; QByteArray payload; Control focus; Tree controls; Progress progress; Screenshot view; QList<int> shown; };
+void Session::lookAgain(std::optional<QPoint> center) {
+    if (++lookRequests>3) {
+        if (autoInput) {
+            lookRequests=0;
+            const auto reason=QStringLiteral("多次查看仍没有操作。请检查完整画面，选择其他明确路径，或说明缺少什么信息。");
+            return display.active ? retryDisplay(reason) : replan(reason);
+        }
+        if (display.active) return pauseDisplay(QStringLiteral("多次查看仍没有操作，请核对目标后继续。"));
+        return finish(QStringLiteral("多次查看仍没有操作，请核对目标。"));
+    }
+    inspectCenter=center;
+    history+=center ? QStringLiteral("仅放大观察，尚未点击。\n") : QStringLiteral("重新检查完整窗口，未操作。\n");
+    if (display.active) return observeDisplay();
+    if (!target || !task.redirect(task.ticket())) return finish(QStringLiteral("窗口观察已失效"));
+    task.selected();
+    if (!continuous && scope.size()<2) return show(QStringLiteral("批准后重新截图"),true);
+    QTimer::singleShot(center ? 0 : 400,this,[this,id=task.ticket()] {
+        if (id==task.ticket() && valid()) observe();
+    });
+}
 void Session::observe(std::optional<Control> expected) {
     if (!task.observe()) return finish(QStringLiteral("无法继续观察"));
-    show(QStringLiteral("第 %1 轮 · 观察窗口并规划下一步 · 停止 停止").arg(task.round()));
+    show(QStringLiteral("第 %1 轮 · 观察窗口并规划下一步").arg(task.round()));
     capturing = true;
     auto watcher = new QFutureWatcher<Observation>(this);
     connect(watcher, &QFutureWatcher<Observation>::finished, this, [this, watcher, id=task.ticket()] {
@@ -138,10 +185,18 @@ void Session::observe(std::optional<Control> expected) {
         const auto result = watcher->result();
         const auto &payload = result.payload;
         tree = result.controls;
+        shotView=result.view;
+        shownNodes=result.shown;
+        progress=result.progress;
+        progress.checking=false;
+        windowEffect.reset();
+        windowEvidence=Evidence::Unknown;
         observed = result.focus;
         if (observed.blocked) return finish(QStringLiteral("焦点已变化、受保护或无法确认，未发送截图"));
         frame = result.source;
         if (payload.isEmpty()) return finish(gpu ? QStringLiteral("GPU 采集失败，请检查窗口或手动取消 GPU 选项重试") : QStringLiteral("窗口截图失败，未发送"));
+        emit changed();
+        if (!task.thinking(id) || !valid()) return;
         send(payload, id);
     });
     QJsonArray names;
@@ -149,19 +204,20 @@ void Session::observe(std::optional<Control> expected) {
     if (scope.isEmpty()) names.append(QStringLiteral("selected window"));
     const auto context = QString::fromUtf8(QJsonDocument(QJsonObject{{"current",activeWindow+1},{"windows",names}}).toJson(QJsonDocument::Compact));
     watcher->setFuture(QtConcurrent::run([window=*target, sourceFrames=frames, p=provider, intent=goal, previous=history,
-            expected=std::move(expected), context, search=query, allowExport=exportFiles, extract=selectionAllowed]() -> Observation {
+            expected=std::move(expected), context, search=query, allowExport=exportFiles, extract=selectionAllowed,
+            tracking=progress,last=windowEffect,evidence=windowEvidence,serial=++shotSerial,
+            center=std::exchange(inspectCenter,std::nullopt)]() mutable -> Observation {
         auto focus = inspect(window);
         if (focus.blocked || (expected && !expected->stable(focus))) {
             focus.blocked = true;
             return {{}, {}, focus};
         }
         const auto selection = extract ? officeSelection(window) : QString{};
-        const auto controls = readTree(window);
+        const auto controls = center ? Tree{} : readTree(window);
         const auto source = sourceFrames->capture(window);
-        auto image = source;
-        if (image.isNull()) return {};
-        if (image.width() > 1440 || image.height() > 1440)
-            image = image.scaled(1440, 1440, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        if (source.isNull() || source.size()!=window.area.size()) return {};
+        const auto view=Screenshot::view(serial,source.size(),1440,center);
+        const auto image=view.render(source);
         QByteArray jpeg;
         QBuffer buffer(&jpeg);
         if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "JPEG", 85)) return {};
@@ -169,11 +225,15 @@ void Session::observe(std::optional<Control> expected) {
             focus.blocked = true;
             return {{}, {}, focus};
         }
-        return {source, p.request(intent, previous, jpeg, focus.role, context + "\n" + controls.summary(search) + "\n" + selection, allowExport), focus, controls};
+        tracking.observed(source,last,evidence);
+        QList<int> shown;
+        const auto rows=controls.summary(search,serial,&shown);
+        auto detail=context+view.description()+tracking.summary()+"\n"+rows+"\n"+selection;
+        return {source, p.request(intent, previous, jpeg, focus.role, detail, allowExport), focus, controls,tracking,view,shown};
     }));
 }
 
-void Session::send(const QByteArray &payload, quint64 id) {
+void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
     QNetworkRequest req(provider.endpoint);
     prepareRequest(req);
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
@@ -185,26 +245,30 @@ void Session::send(const QByteArray &payload, quint64 id) {
     }
     reply = network.post(req, payload);
     auto *request = reply;
+    if (display.active && prefs.profile().liveScreen) monitorFrames();
+    const auto pointerBeforeCheck=checkingPoint ? screen::cursor() : std::optional<QPoint>{};
     const auto limit = (office() || exportFiles) ? 256*1024 : maxResponse;
     request->setReadBufferSize(limit + 1);
-    const auto stream=display.agent && provider.api!=Api::Ollama ? std::make_shared<CompletionStream>() : nullptr;
+    const auto stream=!checkingPoint && display.agent && provider.api!=Api::Ollama ? std::make_shared<CompletionStream>() : nullptr;
     auto streaming=[stream](QNetworkReply *r) {
         return stream && r->header(QNetworkRequest::ContentTypeHeader).toString().section(';',0,0).trimmed().toLower()=="text/event-stream";
     };
     connect(request, &QNetworkReply::readyRead, this, [this, request, limit, stream, streaming] {
         if (reply != request || request->isFinished()) return;
-        if (!streaming(request)) {
+        if (!streaming(request) || request->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()!=200) {
             if (request->bytesAvailable()>limit) finish(QStringLiteral("模型响应过大，已停止"));
             return;
         }
         if (!stream->feed(request->readAll())) return finish(QStringLiteral("流式响应损坏或超限，未执行此轮动作"));
         if (!stream->partial().isEmpty() && shown.elapsed()>100)
-            show(QStringLiteral("生成中 · 停止 停止\n")+stream->partial().left(2000));
+            show(QStringLiteral("生成中\n")+stream->partial().left(2000));
     });
     QTimer::singleShot(90000, request, [this, id, request] {
-        if (reply == request && task.ticket() == id) finish(QStringLiteral("模型超时，已停止"));
+        if (reply!=request || task.ticket()!=id) return;
+        if (canPause()) return pauseDisplay(QStringLiteral("模型超时，任务已暂停。网络恢复后点「继续」重新观察。"));
+        finish(QStringLiteral("模型超时，已停止"));
     });
-    connect(request, &QNetworkReply::finished, this, [this, request, id, stream, streaming] {
+    connect(request, &QNetworkReply::finished, this, [this, request, id, stream, streaming, checkingPoint, pointerBeforeCheck] {
         if (reply != request) {
             request->deleteLater();
             return;
@@ -213,12 +277,39 @@ void Session::send(const QByteArray &payload, quint64 id) {
         reply = nullptr;
         result->deleteLater();
         if (task.ticket() != id || !valid()) return;
+        if (display.active) stopFrames();
         const int status = result->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (canPause() && (status==402 || status==429))
+            return pauseDisplay(QStringLiteral("模型额度不足或请求受限（HTTP %1），已暂停并保留任务。恢复后点「继续」。").arg(status));
         if (result->error() != QNetworkReply::NoError || status != 200)
             return finish(deepSeek() ? deepSeekError(status) : QStringLiteral("模型请求失败（HTTP %1），请检查服务、模型和凭据").arg(status));
         if (display.active && (screen::focus()!=display.origin || screen::size()!=display.size)) {
             history+=QStringLiteral("显示器或前台窗口已变化，正在重新观察。\n");
             return observeDisplay();
+        }
+        if (display.active && display.stale) {
+            if (++display.staleTurns>=3) {
+                if (autoInput) return retryDisplay(QStringLiteral("画面持续变化，已丢弃旧回复，等待稳定后重新观察。"));
+                return pauseDisplay(QStringLiteral("画面持续变化，已丢弃旧回复。请等界面稳定后继续。"));
+            }
+            history+=QStringLiteral("等待模型时主屏已明显变化，已丢弃旧回复，未执行动作。\n");
+            return observeDisplay();
+        }
+        if (display.active) display.staleTurns=0;
+        if (checkingPoint) {
+            // An isolated verdict is never a tool response or a replacement action.
+            if (!task.thinking(id)) return;
+            if (!pointerBeforeCheck || screen::cursor()!=pointerBeforeCheck || screen::held())
+                return finish(QStringLiteral("复核期间光标或按键被接管，未点击"));
+            const auto verdict=QJsonDocument::fromJson(provider.content(result->readAll())).object();
+            if (verdict.size()!=1 || !verdict.value("on_target").isBool())
+                return retryDisplay(QStringLiteral("落点复核未通过，模型返回格式无效，未移动或点击。请重新观察。"));
+            if (!verdict.value("on_target").toBool()) {
+                // Reacquire pixels, never magnify the stale frame or move the pointer.
+                if (shotView.serial && !shotView.detail) inspectCenter=proposed.point;
+                return retryDisplay(QStringLiteral("落点复核未通过，未移动或点击。请根据新图重新定位目标中心，目标不可见时用 wait 查看全屏。"));
+            }
+            return reviewDisplay();
         }
         if (display.agent) {
             if (!task.thinking(id)) return;
@@ -253,9 +344,18 @@ void Session::send(const QByteArray &payload, quint64 id) {
         if (handleConversation(content)) return;
         if (display.active) return displayReply(content);
         if (!target) return;
-        const auto action = parseAction(content, target->area.size());
+        auto obj=QJsonDocument::fromJson(content).object();
+        if (const auto point=shotView.inspection(obj)) return lookAgain(point);
+        if (obj.size()==1 && obj.value("action")=="wait") return lookAgain({});
+        if (obj.value("action")=="node") {
+            const qint64 index=qint64(obj.value("id").toInt())-shotView.serial*100-1;
+            if (index<0 || index>=shownNodes.size()) return replan(QStringLiteral("控件编号不属于当前截图，请只用最新编号"));
+            obj["id"]=shownNodes.at(index);
+        }
+        const auto action = obj.contains("screenshotId") || shotView.detail ? shotView.pixelAction(obj)
+            : parseAction(QJsonDocument(obj).toJson(QJsonDocument::Compact),target->area.size());
         if (!action) return replan(QStringLiteral("动作格式或参数不合法，未执行，请换用合规的单步动作"));
-        if (action->kind == Kind::Done) return finish(action->preview());
+        if (action->kind == Kind::Done) return finishObservation(action->preview(),true);
         route(*action, id);
     });
 }

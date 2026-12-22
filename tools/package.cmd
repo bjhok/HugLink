@@ -4,9 +4,9 @@ rem Usage: tools\package.cmd [HugLink.exe] [output-directory]
 set "root=%~dp0.."
 cd /d "%root%"
 set "app=%~1"
-if not defined app set "app=build\native\HugLink.exe"
+if not defined app set "app=build\win-release\HugLink.exe"
 set "out=%~2"
-if not defined out set "out=build\huglink-portable"
+if not defined out set "out=dist"
 for %%I in ("%out%") do set "out=%%~fI"
 if not exist "%app%" (
   echo Application not found: "%app%"

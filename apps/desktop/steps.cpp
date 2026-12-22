@@ -13,10 +13,13 @@ std::optional<QPoint> at(const Action &action) {
 }
 
 void Session::prepareAction(const Action &action, quint64 id) {
+    if (progress.repeatedScroll(action))
+        return replan(QStringLiteral("已阻止重复滚动。请检查当前窗口、滚动区域和可见目标。"));
     preview = action.preview();
-    const auto key = QString::number(activeWindow) + ":" + preview;
-    if (committed.contains(key) && action.kind != Kind::Scroll && action.kind != Kind::Press)
-        return replan(QStringLiteral("已阻止重复输入或点击，请选择不同路径"));
+    if (action.clicks() && lastWindowClick==activeWindow && !lastWindowPatch.pixels.isNull() &&
+        (lastWindowPatch.bounds.topLeft()+lastWindowPatch.center-action.point).manhattanLength()<=12 &&
+        lastWindowPatch.matchesDisplay(frame.copy(lastWindowPatch.bounds)))
+        return replan(QStringLiteral("上次点击处未发生变化，已阻止重复点击"));
     proposed = action;
     if (pointerNeedsFrame()) patch = Patch::around(frame, action.point);
     if (pointerNeedsFrame() && action.kind == Kind::Drag) endPatch = Patch::around(frame, action.end);
@@ -30,8 +33,13 @@ void Session::prepareAction(const Action &action, quint64 id) {
         baseline = watcher->result();
         if (baseline.blocked) return finish(QStringLiteral("目标受保护或不在当前应用，已停止"));
         if ((nativeFeatures() && baseline.id.isEmpty() && !proposed.pointer() && proposed.kind!=Kind::Press) ||
-            (!nodeId.isEmpty() && baseline.id != nodeId))
+            (windowNode && (baseline.id!=windowNode->runtime || baseline.role!=windowNode->role ||
+             (!windowNode->name.isEmpty() && windowNode->name.size()<=96 &&
+              baseline.label.simplified()!=windowNode->name.simplified()) ||
+             (windowNode->option() && windowNode->checked && baseline.checked()!=windowNode->checked))))
             return replan(QStringLiteral("控件已变化或被遮挡，请重新定位"));
+        if (proposed.kind==Kind::Type && committed.contains(QString::number(activeWindow)+":"+baseline.id+"|"+preview))
+            return replan(QStringLiteral("同一输入框已提交过这些文字，请检查截图，勿重复输入"));
         if (!proposed.pointer() && nativeFeatures() && !observed.stable(baseline))
             return finish(QStringLiteral("等待模型期间焦点或内容已变化，未输入"));
         observed = {};
@@ -50,7 +58,7 @@ void Session::prepareAction(const Action &action, quint64 id) {
         if (!task.propose(id, proposed)) return;
         if (autoInput) return checkBefore();
         const auto role = baseline.role.isEmpty() ? QStringLiteral("视觉定位") : "UIA · " + baseline.role;
-        show(QStringLiteral("第 %1 轮 · %2\n%3\n请在对话条点击批准或停止").arg(task.round()).arg(role, preview));
+        show(QStringLiteral("第 %1 轮 · %2\n%3\n请在对话条点击批准或停止").arg(task.round()).arg(role, preview), true);
     });
     watcher->setFuture(QtConcurrent::run([window=*target, point=at(action)] { return inspect(window, point); }));
 }
@@ -71,7 +79,8 @@ void Session::checkBefore() {
                                          point=at(proposed), pixels=pointerNeedsFrame()] {
         if (pixels) {
             const auto fresh = source->capture(window);
-            if (!expected.matches(fresh) || (!destination.pixels.isNull() && !destination.matches(fresh))) return false;
+            if (fresh.size()!=window.area.size() || !expected.matchesDisplay(fresh.copy(expected.bounds)) ||
+                (!destination.pixels.isNull() && !destination.matchesDisplay(fresh.copy(destination.bounds)))) return false;
         }
         if (!WindowFrames::nativeAvailable()) return true;
         const auto now=inspect(window,point);
@@ -89,9 +98,16 @@ void Session::execute(quint64 id) {
     if (!task.approve(id, *target))
         return finish(target->inputError.isEmpty() ? QStringLiteral("目标已改变，未完成输入，不自动重试") : target->inputError);
     remember(proposed);
-    committed << QString::number(activeWindow) + ":" + preview;
+    task.inputSubmitted(id);
+    if (proposed.kind!=Kind::Move) {
+        lastWindowClick=activeWindow;
+        lastWindowPatch=proposed.clicks() ? patch : Patch{};
+    }
+    lookRequests=0;
+    windowEffect=proposed;
+    if (proposed.kind==Kind::Type) committed << QString::number(activeWindow)+":"+baseline.id+"|"+preview;
     history += QStringLiteral("窗口%1: ").arg(activeWindow+1) + preview + '\n';
-    show(QStringLiteral("动作已提交，正在读取控件结果 · 停止 停止"));
+    show(QStringLiteral("动作已提交，正在读取控件结果"));
     QTimer::singleShot(200, this, [this, id] {
         if (task.ticket() == id && valid()) checkAfter(id);
     });
@@ -107,6 +123,7 @@ void Session::checkAfter(quint64 id) {
         if (task.ticket() != id || !valid()) return;
         const auto review = watcher->result();
         const auto evidence = review.evidence;
+        windowEvidence=evidence;
         const auto report = evidenceText(evidence);
         history += QStringLiteral("核验：") + report + '\n';
         baseline = {};
@@ -117,18 +134,23 @@ void Session::checkAfter(quint64 id) {
         if (!next) {
             if (planning && evidence == Evidence::Unknown && !review.focus.blocked && !review.focus.id.isEmpty()) {
                 // Unknown outcome is not success. Ask for fresh evidence, never replay the input.
-                if (!task.repair(id)) return show(report + QStringLiteral(" · 自动分析次数已用完 · 批准 手动继续 · 停止 结束"));
+                if (!task.repair(id,autoInput)) return show(report + QStringLiteral(" · 自动分析次数已用完 · 批准后手动继续"), true);
                 history += QStringLiteral("动作已提交，结果未确认。请检查新画面，不要重做，必要时选择其他步骤。\n");
-                show(QStringLiteral("结果未确认 · 重新观察并分析原因 · 停止 停止"));
+                show(QStringLiteral("结果未确认 · 重新观察并分析原因"));
                 QTimer::singleShot(650, this, [this, ticket=task.ticket(), expected=review.focus] {
                     if (task.ticket()==ticket && task.phase()==Task::Reviewing && valid()) nextRound(expected);
                 });
                 return;
             }
-            return show(report + QStringLiteral(" · 批准 发送新截图继续 · 停止 结束"));
+            if (autoInput) {
+                if (review.focus.blocked) return finish(QStringLiteral("受保护的窗口焦点，未发送新截图。"));
+                history+=QStringLiteral("控件未提供完整核验结果，请按新截图核对，不要重放已提交的操作。\n");
+                return nextRound();
+            }
+            return show(report + QStringLiteral(" · 批准后发送新截图继续"), true);
         }
-        show(report + QStringLiteral(" · 即将发图规划下一步 · 停止 停止"));
-        QTimer::singleShot(900, this, [this, id, expected=review.focus] {
+        show(report + QStringLiteral(" · 即将发图规划下一步"));
+        QTimer::singleShot(100, this, [this, id, expected=review.focus] {
             if (task.ticket() == id && task.phase() == Task::Reviewing && valid()) nextRound(expected);
         });
     });

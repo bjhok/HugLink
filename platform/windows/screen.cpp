@@ -33,12 +33,21 @@ Identity hit(QPoint pt) {
     const auto child=WindowFromPoint({pt.x(),pt.y()});
     return identity(GetAncestor(child,GA_ROOT),child);
 }
+bool canScroll(Identity origin,Identity destination) {
+    if (!origin || !destination || origin!=focus()) return false;
+    DWORD routing{};
+    if (!SystemParametersInfoW(SPI_GETMOUSEWHEELROUTING,0,&routing,0)) return false;
+    if (routing==MOUSEWHEEL_ROUTING_MOUSE_POS) return true;
+    if (routing!=MOUSEWHEEL_ROUTING_FOCUS && routing!=MOUSEWHEEL_ROUTING_HYBRID) return false;
+    return origin.window==destination.window && origin.pid==destination.pid && origin.child &&
+           GetAncestor(origin.child,GA_ROOT)==origin.window;
+}
 Control inspectPoint(Identity expected,QPoint point) {
-    if (!expected || hit(point)!=expected) { Control c; c.blocked=true; return c; }
+    if (!expected || hit(point)!=expected) return Control::unavailable();
     return inspectScreenPoint(expected.window,expected.pid,point);
 }
 Control inspectFocus(Identity expected) {
-    if (!expected || focus()!=expected) { Control c; c.blocked=true; return c; }
+    if (!expected || focus()!=expected) return Control::unavailable();
     // Password masking is checked even for a classic EDIT which does not expose a UIA peer.
     wchar_t cls[64]{};
     if (expected.child && GetClassNameW(expected.child,cls,64) &&
@@ -61,9 +70,11 @@ QImage capture(QRect area) {
     QImage result;
     if (bmp) {
         const auto old=SelectObject(dst,bmp);
-        bool ok=old && old!=HGDI_ERROR && BitBlt(dst,0,0,area.width(),area.height(),dc,area.x(),area.y(),SRCCOPY|CAPTUREBLT);
+        // Read the composed desktop without forcing a layered-window repaint
+        // on every live sample and every hover check.
+        bool ok=old && old!=HGDI_ERROR && BitBlt(dst,0,0,area.width(),area.height(),dc,area.x(),area.y(),SRCCOPY);
         if (!ok && old && old!=HGDI_ERROR)
-            ok=BitBlt(dst,0,0,area.width(),area.height(),dc,area.x(),area.y(),SRCCOPY);
+            ok=BitBlt(dst,0,0,area.width(),area.height(),dc,area.x(),area.y(),SRCCOPY|CAPTUREBLT);
         if (ok) GdiFlush();
         if (old && old!=HGDI_ERROR) SelectObject(dst,old);
         if (ok) result=QImage(static_cast<uchar*>(data),area.width(),area.height(),QImage::Format_RGB32,

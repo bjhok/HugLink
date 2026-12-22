@@ -1,6 +1,7 @@
 #pragma once
 #include "core/policy/action.h"
 #include <QStringList>
+#include <QRect>
 
 namespace hug {
 // Raw control values stay local and are never part of model input or history.
@@ -12,6 +13,35 @@ struct Control {
     std::optional<int> toggle;
     std::optional<bool> selected;
     QString label;
+    // A positive password check (or an unspecified block) must not be retried
+    // like a moving window or a temporarily unavailable UIA element.
+    bool transientBlock = false;
+    QRect screenBounds; // Physical UIA bounds of the exact peer under the pointer.
+    std::optional<QPoint> clickCenter(QPoint proposed,QSize screen) const {
+        // Never search for a nearby peer. Text selection, canvases and large
+        // containers may have many different actions within the same peer.
+        if (blocked || id.isEmpty() || !screenBounds.contains(proposed) ||
+            !QRect(QPoint{},screen).contains(screenBounds)) return {};
+        const bool emptyField=role=="edit" && value && value->isEmpty();
+        const bool button=role=="button" || role=="radio" || role=="checkbox" ||
+                          role=="link" || role=="tab" || role=="menu item";
+        if (!emptyField && (!button || label.trimmed().isEmpty())) return {};
+        if (screenBounds.width()>480 || screenBounds.height()>96) return {};
+        const auto center=screenBounds.center();
+        if (qAbs(center.x()-proposed.x())>64 || qAbs(center.y()-proposed.y())>36) return {};
+        return center;
+    }
+    std::optional<bool> checked() const {
+        if (role=="radio") return selected;
+        if (role=="checkbox" && toggle && (*toggle==0 || *toggle==1)) return *toggle==1;
+        return {};
+    }
+    static Control unavailable() {
+        Control result;
+        result.blocked = result.transientBlock = true;
+        return result;
+    }
+    bool protectedInput() const { return blocked && !transientBlock; }
     bool same(const Control &other) const {
         return !id.isEmpty() && id == other.id && role == other.role && !blocked && !other.blocked;
     }

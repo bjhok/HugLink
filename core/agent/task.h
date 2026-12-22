@@ -5,7 +5,7 @@ namespace hug {
 // Single writer (desktop event loop). A ticket is invalid after stop or a new round.
 class Task {
 public:
-    enum Phase { Idle, Planning, Running, Selecting, Consent, Thinking, Approval, Verifying, Reviewing };
+    enum Phase { Idle, Planning, Running, Selecting, Consent, Thinking, Approval, Verifying, Reviewing, Paused };
     Phase phase() const { return state; }
     quint64 ticket() const { return generation; }
     int round() const { return rounds; }
@@ -16,13 +16,35 @@ public:
     }
     void plan() { stop(); repairs = 0; state = Planning; }
     int repairCount() const { return repairs; }
+    // Re-read the UI after a rejected action. Slow down repeated failures
+    // without treating the number of failures as permission to stop or click.
+    int recoveryDelayMs() const {
+        static constexpr int delays[]={350,350,600,900,1400,2000};
+        return delays[qBound(0,repairs-1,int(std::size(delays))-1)];
+    }
+    void inputSubmitted(quint64 id) {
+        if (generation==id && state==Verifying) repairs=0;
+    }
     // Invalidate every outstanding callback and discard the previous grant before a new decision.
-    bool repair(quint64 id) {
-        if (id != generation || repairs >= 2 || (state != Planning && state != Thinking && state != Approval && state != Verifying && state != Reviewing && state != Running)) return false;
+    bool repair(quint64 id, bool automaticRecovery = false) {
+        if (id != generation || (!automaticRecovery && repairs >= 2) || (state != Planning && state != Thinking && state != Approval && state != Verifying && state != Reviewing && state != Running)) return false;
         ++repairs;
         ++generation;
         pending.reset();
         state = (state == Planning || state == Running) ? Planning : Reviewing;
+        return true;
+    }
+    // Invalidate the old approval, batch and callbacks. Resuming can only
+    // start a new observation, never consume the previously proposed step.
+    void pauseDisplay() {
+        ++generation;
+        pending.reset();
+        state = Paused;
+    }
+    bool resumeDisplay() {
+        if (state != Paused) return false;
+        repairs = 0;
+        state = Reviewing;
         return true;
     }
     bool redirect(quint64 id) {

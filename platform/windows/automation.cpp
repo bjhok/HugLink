@@ -108,7 +108,8 @@ Tree readTree(const Target &target) {
         FAILED(cache->put_AutomationElementMode(AutomationElementMode_None))) return {};
     for (const PROPERTYID property : {UIA_ControlTypePropertyId, UIA_NamePropertyId, UIA_RuntimeIdPropertyId,
             UIA_AutomationIdPropertyId, UIA_ClassNamePropertyId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-            UIA_BoundingRectanglePropertyId, UIA_IsPasswordPropertyId}) {
+            UIA_BoundingRectanglePropertyId, UIA_IsPasswordPropertyId,
+            UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId}) {
         if (FAILED(cache->AddProperty(property))) return {};
     }
     ComPtr<IUIAutomationElement> root;
@@ -133,6 +134,15 @@ Tree readTree(const Target &target) {
         node.parent = parent;
         node.runtime = cachedId(element.Get());
         node.role = roleOf(type);
+        if (node.option()) {
+            VARIANT state{};
+            const auto property=node.role=="radio" ? UIA_SelectionItemIsSelectedPropertyId : UIA_ToggleToggleStatePropertyId;
+            if (SUCCEEDED(element->GetCachedPropertyValueEx(property,TRUE,&state))) {
+                if (state.vt==VT_BOOL) node.checked=state.boolVal!=VARIANT_FALSE;
+                if (state.vt==VT_I4 && (state.lVal==0 || state.lVal==1)) node.checked=state.lVal==1;
+            }
+            VariantClear(&state);
+        }
         node.enabled = SUCCEEDED(element->get_CachedIsEnabled(&enabled)) && enabled;
         node.visible = SUCCEEDED(element->get_CachedIsOffscreen(&offscreen)) && !offscreen;
         if (SUCCEEDED(element->get_CachedBoundingRectangle(&rect))) {
@@ -196,14 +206,22 @@ static Control inspectImpl(const Target &target, std::optional<QPoint> point, bo
     // by the desktop driver before each input event.
     if (SUCCEEDED(element->get_CurrentIsPassword(&secret)) && secret) { result.blocked = true; return result; }
     if (FAILED(element->get_CurrentProcessId(&pid)) ||
-        (DWORD(pid) != target.pid && !hostedBy(api.Get(), element.Get(), target.window)) ||
-        FAILED(element->get_CurrentIsEnabled(&enabled)) || !enabled ||
-        FAILED(element->get_CurrentIsOffscreen(&offscreen)) || offscreen ||
-        FAILED(element->get_CurrentHasKeyboardFocus(&focus)) || (!point && !focus) ||
+        (DWORD(pid) != target.pid && !hostedBy(api.Get(), element.Get(), target.window))) return result;
+    // Keep unknown UIA properties distinct from an explicitly disabled target.
+    if (FAILED(element->get_CurrentIsEnabled(&enabled))) return result;
+    if (!enabled) return point || screen ? Control::unavailable() : result;
+    if (FAILED(element->get_CurrentIsOffscreen(&offscreen))) return result;
+    if (offscreen) return point || screen ? Control::unavailable() : result;
+    if (FAILED(element->get_CurrentHasKeyboardFocus(&focus)) || (!point && !focus) ||
         FAILED(element->get_CurrentControlType(&type))) return result;
     result.id = runtimeId(element.Get());
     result.role = roleOf(type);
     result.focused = focus;
+    if (screen && point) {
+        RECT rect{};
+        if (SUCCEEDED(element->get_CurrentBoundingRectangle(&rect)))
+            result.screenBounds=QRect(rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top);
+    }
     if (result.role == "edit" || result.role == "document") result.value = readText(element.Get());
     if (point) {
         if (result.role!="edit" && result.role!="document") {

@@ -16,7 +16,11 @@ struct OfficeStep {
     QString extension() const;
 };
 using OfficePlan = QList<OfficeStep>;
-std::optional<OfficeTool> authorizedApp(const QString &name, const QString &request);
+struct RequestedApp {
+    OfficeTool tool;
+    QString name; // Original user spelling, never a model-supplied alternative.
+};
+std::optional<RequestedApp> authorizedApp(const QString &name, const QString &request);
 std::optional<OfficePlan> parseOfficePlan(const QByteArray &json, const QString &intent = {});
 std::optional<OfficePlan> parseWindowExport(const QByteArray &json);
 QString saveNewDocument(const QString &directory, const OfficeStep &step);

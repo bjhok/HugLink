@@ -12,6 +12,12 @@ struct Action {
     QString text;
     QPoint end;
     int amount = 0;
+    QString targetLabel; // Optional literal label from this frame's visible control hints.
+    int reference=0;
+    bool normalizedPoint=false; // Only coarse screen coordinates may be refined locally.
+    bool clicks() const {
+        return kind==Kind::Click || kind==Kind::DoubleClick || kind==Kind::RightClick;
+    }
     bool pointer() const {
         return kind == Kind::Click || kind == Kind::Drag || kind == Kind::Scroll ||
                kind == Kind::Move || kind == Kind::DoubleClick || kind == Kind::RightClick;

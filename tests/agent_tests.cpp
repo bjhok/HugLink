@@ -1,10 +1,14 @@
 #include <QtTest>
+#include "core/agent/frame_gate.h"
+#include "core/agent/pointer_motion.h"
+#include "core/agent/progress.h"
 #include "core/agent/desktop_agent.h"
 #include "core/policy/screen_actions.h"
 #include "core/agent/tree.h"
 #include "core/policy/web.h"
 #ifdef Q_OS_WIN
 #include "platform/windows/input.h"
+#include "platform/windows/apps.h"
 #endif
 #include "core/agent/office.h"
 #include "core/policy/patch.h"
@@ -16,6 +20,153 @@ using namespace hug;
 class AgentTests : public QObject {
     Q_OBJECT
 private slots:
+    void frameChangeGate() {
+        QImage image(160,90,QImage::Format_RGB32);
+        image.fill(Qt::white);
+        FrameGate gate;
+        gate.reset(image);
+        QVERIFY(!gate.accept(image).settled);
+        image.setPixelColor(1,1,Qt::black);
+        QVERIFY(!gate.accept(image).settled);
+        { QPainter p(&image); p.fillRect(0,0,10,10,Qt::black); }
+        QVERIFY(!gate.accept(image).settled);
+        const auto changed=gate.accept(image);
+        QVERIFY(changed.settled && !changed.major);
+        image.fill(Qt::black);
+        const auto jump=gate.accept(image);
+        QVERIFY(jump.major && !jump.settled);
+        gate.reset(image);
+        QVERIFY(!gate.accept(image).major);
+    }
+    void precisePointer() {
+        Control c{"field","edit",false,false,QString{}};
+        c.screenBounds=QRect(1650,801,321,61);
+        const QSize size(2560,1440);
+        QVERIFY(c.clickCenter({1815,847},size)==QPoint(1810,831));
+        QVERIFY(!c.clickCenter({1810,800},size));
+        QVERIFY(!c.clickCenter({1651,840},size));
+        c.value="text";
+        QVERIFY(!c.clickCenter({1815,847},size));
+        c.role="button"; c.label="OK";
+        QVERIFY(c.clickCenter({1815,847},size)==QPoint(1810,831));
+        c.blocked=true;
+        QVERIFY(!c.clickCenter({1815,847},size));
+#ifdef Q_OS_WIN
+        for (int width : {1366,1920,2560,3840,5120,6400}) {
+            const QRect desktop(-1280,-200,width,1440);
+            for (int x=0;x<width;++x) {
+                const auto input=inputSequence({Kind::Move,{x,x%1440}},desktop,desktop);
+                QCOMPARE(input.size(),size_t(1));
+                QCOMPARE(int(input.front().mi.dx*width/65536),x);
+                QCOMPARE(int(input.front().mi.dy*1440/65536),x%1440);
+            }
+        }
+#endif
+    }
+    void timedPointerPath() {
+        const auto slow=PointerMotion::plan({0,0},{600,0},PointerMotion::Deliberate,1);
+        const auto normal=PointerMotion::plan({0,0},{600,0},PointerMotion::Balanced,1);
+        QCOMPARE(slow.durationMs,231);
+        QCOMPARE(normal.durationMs,115);
+        QCOMPARE(PointerMotion::plan({0,0},{900,0},PointerMotion::Balanced,1.5).durationMs,115);
+        QCOMPARE(PointerMotion::plan({0,0},{99,0},PointerMotion::Instant,1).position(0),QPoint(99,0));
+        const auto diagonal=PointerMotion::plan({900,0},{0,450},PointerMotion::Balanced,1);
+        QCOMPARE(diagonal.position(0),diagonal.from);
+        QCOMPARE(diagonal.position(1000),diagonal.to);
+        auto p=diagonal.from;
+        for (int i=1;i<=diagonal.durationMs;++i) {
+            const auto q=diagonal.position(i);
+            QVERIFY(q.x()<=p.x() && q.y()>=p.y() && q.x()>=0 && q.y()<=450);
+            QVERIFY(qAbs(900-q.x()-2*q.y())<=1);
+            p=q;
+        }
+    }
+    void localizedFrameChanges() {
+        QImage image(160,90,QImage::Format_RGB32);
+        image.fill(Qt::white);
+        FrameGate gate;
+        gate.reset(image);
+        { QPainter p(&image); p.fillRect(0,0,5,4,Qt::black); }
+        QVERIFY(!gate.accept(image).settled);
+        QVERIFY(gate.accept(image).settled);
+        gate.beginWindow();
+        QVERIFY(!gate.accept(image).settled);
+        { QPainter p(&image); p.fillRect(16,15,48,15,Qt::black); }
+        QVERIFY(gate.accept(image).major);
+        QVERIFY(!gate.accept({}).settled);
+        QVERIFY(!gate.accept(image).settled);
+    }
+    void actionBoundaries() {
+        const Action type{Kind::Type,{},"ok"};
+        const Action enter{Kind::Press,{},"enter"};
+        QVERIFY(!canChain(type,enter));
+        QVERIFY(!canChain({Kind::Click},enter));
+        QVERIFY(canChain({Kind::Click},type));
+        QVERIFY(canChain({Kind::Press,{},"ctrl+a"},type));
+        QVERIFY(!canChain({Kind::Scroll},type));
+        QVERIFY(!validScreenActions(Actions(13,type),{400,300}));
+    }
+    void scrollAndCompletionGuard() {
+        Progress p;
+        QImage a(160,90,QImage::Format_RGB32),b=a;
+        a.fill(Qt::white); b.fill(Qt::black);
+        const Action down{Kind::Scroll,{50,50},{},{},3},up{Kind::Scroll,{50,50},{},{},-1};
+        p.observed(a,{},Evidence::Unknown);
+        p.observed(b,down,Evidence::ViewChanged);
+        QVERIFY(!p.repeatedScroll(down));
+        p.observed(a,up,Evidence::ViewChanged);
+        QVERIFY(p.repeatedScroll(down) && !p.repeatedScroll(up));
+        QVERIFY(!p.review("all entries","Please confirm"));
+        QVERIFY(!p.review("read only","done"));
+        QVERIFY(p.review("all entries","done"));
+        QVERIFY(!p.review("all entries","done"));
+        p.observed(b,Action{Kind::Click},Evidence::Selected);
+        QVERIFY(!p.repeatedScroll(down));
+        QCOMPARE(p.selections,1);
+        Progress key;
+        key.observed(a,Action{Kind::Press,{},"ctrl+f"},Evidence::Unknown);
+        QVERIFY(!key.review(QStringLiteral("查看当前屏幕，然后移动光标"),"done"));
+        Progress single;
+        single.observed(a,Action{Kind::Click},Evidence::Unknown);
+        QVERIFY(!single.review("Select both options","Please confirm"));
+        QVERIFY(single.review("Select both options","Selected"));
+    }
+    void visibleReferences() {
+        Tree tree;
+        for (int i=0;i<60;++i) tree.nodes<<Node{0,"toolbar","button","Open","","",{10,10,19,19},true,true};
+        tree.nodes<<Node{0,"privateA","radio","Alpha","","",{10,70,19,19},true,true,false}
+                  <<Node{0,"privateB","checkbox","Beta","","",{10,100,19,19},true,true,true};
+        QList<Node> listed;
+        const QSize size{400,400};
+        const auto hints=tree.screenHints({},size,[](QPoint){return true;},&listed,3);
+        QVERIFY(hints.contains("Alpha") && !hints.contains("privateA"));
+        QCOMPARE(listed.size(),48);
+        auto parse=[&](QByteArray json){return parseScreenActions(json,size,size,listed);};
+        QCOMPARE(parse(R"({"action":"choose","id":301})").first().point,QPoint(19,79));
+        QVERIFY(parse(R"({"action":"choose","id":302})").isEmpty());
+        QVERIFY(parse(R"({"action":"choose","id":201})").isEmpty());
+        QVERIFY(parse(R"({"action":"choose","id":301,"x":5})").isEmpty());
+        QVERIFY(parse(R"({"action":"click","id":301})").isEmpty());
+        QCOMPARE(parse(R"({"action":"click","id":303})").first().point,QPoint(19,19));
+    }
+    void screenshotCoordinates() {
+        const QSize size(3840,2160);
+        const auto full=Screenshot::view(7,size,1600);
+        QCOMPARE(full.image,QSize(1600,900));
+        auto drag=full.pixelAction({{"action","drag"},{"screenshotId","s7"},{"x",0},{"y",0},{"toX",1599},{"toY",899}});
+        QVERIFY(drag);
+        QCOMPARE(drag->end,QPoint(3839,2159));
+        const auto detail=Screenshot::view(8,size,1600,QPoint(3839,2159));
+        QCOMPARE(detail.bounds,QRect(3200,1760,640,400));
+        QJsonObject click{{"action","click"},{"x",0},{"y",0},{"screenshotId","s8"}};
+        QVERIFY(!full.pixelAction(click));
+        QVERIFY(detail.pixelAction(click));
+        QCOMPARE(detail.pixelAction(click)->point,detail.bounds.topLeft());
+        click["x"]=1280;
+        QVERIFY(!detail.pixelAction(click));
+        QVERIFY(parseScreenActions(R"({"action":"click","x":1,"y":1})",size,detail.image,{},detail).isEmpty());
+        QVERIFY(parseScreenActions(R"({"action":"click","screenshotId":"s7","x":1,"y":1})",size,detail.image,{},detail).isEmpty());
+    }
     void desktopProtocol() {
         DesktopAgent agent("帮我打开记事本",{});
         const auto deep=Provider::deepSeek();
@@ -52,6 +203,22 @@ private slots:
         QCOMPARE(refused.type,DesktopTurn::Retry);
         QVERIFY(refused.actions.isEmpty());
         agent.complete("invalid");
+        for (int i=0;i<20;++i) {
+            const auto wait=invoke(R"({"steps":[{"action":"wait"}]})",QString::number(i));
+            QCOMPARE(agent.receive(deep.api,wait,size).type,DesktopTurn::Wait);
+            QVERIFY(agent.complete("waited"));
+        }
+        QVERIFY(!agent.complete("stale"));
+        const auto recent=QJsonDocument::fromJson(agent.request(deep,"latest","current")).object()["messages"].toArray();
+        QCOMPARE(recent.size(),2+16*3);
+        QCOMPARE(recent[3].toObject()["tool_call_id"].toString(),"4");
+        QCOMPARE(agent.receive(deep.api,open,size).type,DesktopTurn::Error);
+        DesktopAgent mixed(QStringLiteral("打开ａｂ星图，查看一条记录"),{});
+        const auto generic=invoke(R"({"steps":[{"action":"open","app":" AB 星图 "}]})","generic");
+        const auto result=mixed.receive(deep.api,generic,size);
+        QCOMPARE(result.type,DesktopTurn::Open);
+        QCOMPARE(result.text,QStringLiteral("ab星图"));
+        QCOMPARE(*result.app,OfficeTool::OpenApplication);
         const auto forbidden=invoke(R"({"steps":[{"action":"open","text":"Edge"}]})","no");
         QCOMPARE(agent.receive(deep.api,forbidden,size).type,DesktopTurn::Retry);
         agent.complete("not requested");
@@ -98,7 +265,7 @@ private slots:
         QVERIFY(parseScreenActions(R"({"action":"node","id":1})",size).isEmpty());
         QVERIFY(parseScreenActions(R"({"action":"click","x":1,"y":1,"confirmed":true})",size).isEmpty());
         QVERIFY(!validScreenActions({{Kind::Click,{100,100}},{Kind::Click,{1921,200}}},size));
-        QVERIFY(!validScreenActions(Actions(9,Action{Kind::Move,{2,2}}),size));
+        QVERIFY(validScreenActions(Actions(9,Action{Kind::Move,{2,2}}),size));
     }
     void modelPermissions() {
         Control safe{"id","edit",false,true,QString{}};
@@ -114,6 +281,19 @@ private slots:
         auto actions=parseScreenActions(R"({"space":"pixels","actions":[{"action":"click","x":2432,"y":1250},{"action":"type","text":"ok"}]})",size);
         QCOMPARE(actions.size(),2);
         QCOMPARE(actions.first().point,QPoint(2432,1250));
+        const QSize thumbnail(1600,900);
+        auto physical=parseScreenActions(R"({"space":"pixels","actions":[{"action":"click","x":800,"y":450},{"action":"click","x":2432,"y":1250}]})",size,thumbnail);
+        QCOMPARE(physical.size(),2);
+        QCOMPARE(physical.first().point,QPoint(800,450));
+        QCOMPARE(physical.last().point,QPoint(2432,1250));
+        auto image=parseScreenActions(R"({"space":"image_pixels","actions":[{"action":"drag","x":0,"y":0,"toX":1599,"toY":899}]})",size,thumbnail);
+        QCOMPARE(image.size(),1);
+        QCOMPARE(image.first().end,QPoint(2559,1439));
+        QVERIFY(parseScreenActions(R"({"space":"image_pixels","actions":[{"action":"click","x":1600,"y":200}]})",size,thumbnail).isEmpty());
+        auto named=parseScreenActions(R"({"action":"click","x":500,"y":500,"target":"Play"})",size,thumbnail);
+        QCOMPARE(named.size(),1);
+        QCOMPARE(named.first().targetLabel,"Play");
+        QVERIFY(parseScreenActions(R"({"action":"move","x":1,"y":1,"target":"Play"})",size).isEmpty());
         QVERIFY(parseScreenActions(R"({"space":"pixels","actions":[{"action":"click","x":2560,"y":0}]})",size).isEmpty());
         QVERIFY(parseScreenActions(R"({"space":"pixels","action":"click","x":1,"y":2})",size).isEmpty());
     }
@@ -156,9 +336,45 @@ private slots:
         task.stop();
         QVERIFY(!task.repair(task.ticket()));
     }
+    void automaticRecovery() {
+        Task task;
+        task.start(); task.selected();
+        for (int i=1;i<=12;++i) {
+            QVERIFY(task.observe());
+            const auto id=task.ticket();
+            QVERIFY(task.propose(id,{Kind::Click,{20,30}}));
+            QVERIFY(task.repair(id,true));
+            QVERIFY(!task.consume(id));
+            QCOMPARE(task.repairCount(),i);
+            QVERIFY(task.recoveryDelayMs()>=350 && task.recoveryDelayMs()<=2000);
+        }
+        QVERIFY(task.observe());
+        const auto fresh=task.ticket();
+        QVERIFY(task.propose(fresh,{Kind::Click,{100,100}}));
+        QVERIFY(task.consume(fresh));
+        task.inputSubmitted(fresh);
+        QCOMPARE(task.repairCount(),0);
+        QCOMPARE(task.recoveryDelayMs(),350);
+    }
     void applicationsAndWeb() {
         QVERIFY(parseOfficePlan(R"({"steps":[{"action":"open","app":"微信"}]})",QStringLiteral("我想用微信")));
+        const auto product=authorizedApp("星空Studio","打开星空 Studio 看一看");
+        QVERIFY(product);
+        QCOMPARE(product->name,QStringLiteral("星空 Studio"));
+        QVERIFY(!authorizedApp("studio","open studiobox"));
+        QVERIFY(!authorizedApp("alfa","打开其他程序"));
+        QVERIFY(!authorizedApp("ＡＢ．ｅｘｅ","打开AB.exe"));
+        QVERIFY(!authorizedApp("cmd","打开cmd"));
+        QVERIFY(!authorizedApp("test.exe","打开test.exe"));
         QVERIFY(!authorizedApp("Edge","EdgeCase"));
+#ifdef Q_OS_WIN
+        QVERIFY(matchesExecutable("Weixin.exe",OfficeTool::OpenApplication,"微信"));
+        QVERIFY(!matchesExecutable("chrome.exe",OfficeTool::OpenApplication,"微信"));
+        QVERIFY(matchesExecutable("Code.exe",OfficeTool::Code));
+        QVERIFY(matchesExecutable("CalculatorApp.exe",OfficeTool::Calculator));
+        QVERIFY(matchesExecutable("mspaint.exe",OfficeTool::Paint));
+        QVERIFY(matchesExecutable("firefox.exe",OfficeTool::Browser));
+#endif
         QVERIFY(!authorizedApp("Chrome","Firefox"));
         QVERIFY(!authorizedApp("D:/app.exe","D:/app.exe"));
         QVERIFY(!website("file:///C:/windows") && !website("https://user@site.com") && !website("javascript:alert(1)"));
@@ -366,8 +582,29 @@ private slots:
             QCOMPARE(task.review(id, Evidence::Focused, i > 1), i > 1);
             QVERIFY(!task.review(id, Evidence::Focused, true));
         }
+        QVERIFY(task.observe());
+        QCOMPARE(task.round(),21);
+        task.stop();
         QVERIFY(!task.observe());
         QVERIFY(task.phase() == Task::Idle);
+    }
+    void displayPatch() {
+        QImage frame(300,200,QImage::Format_RGB32);
+        frame.fill(Qt::white);
+        const auto p=Patch::around(frame,{150,100});
+        auto crop=p.pixels;
+        QVERIFY(!p.matchesDisplay({}));
+        for (int y=10;y<32;++y) crop.setPixelColor(20,y,Qt::black);
+        QVERIFY(p.matchesDisplay(crop));
+        crop.setPixelColor(p.center,Qt::black);
+        QVERIFY(!p.matchesDisplay(crop));
+        crop=p.pixels;
+        for (int y=0;y<10;++y) for (int x=0;x<40;++x) crop.setPixelColor(x,y,Qt::black);
+        QVERIFY(!p.matchesDisplay(crop));
+        const auto edge=Patch::around(frame,{0,0});
+        crop=edge.pixels;
+        crop.setPixelColor(0,0,Qt::black);
+        QVERIFY(!edge.matchesDisplay(crop));
     }
     void staleClick() {
         QImage screen(800, 600, QImage::Format_RGB32);

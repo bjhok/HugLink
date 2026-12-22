@@ -49,7 +49,9 @@ std::vector<INPUT> inputSequence(const Action &a, QRect client, QRect desktop) {
         const auto normalize = [&](int value, int origin, int extent) -> LONG {
             if (extent <= 1) return 0;
             const auto offset = qBound<qint64>(0, qint64(value) - origin, qint64(extent - 1));
-            return LONG((offset * 65535 + (extent - 1) / 2) / (extent - 1));
+            // Windows maps an absolute value to floor(value * extent / 65536).
+            // Aim at the middle of the physical pixel, including negative origins.
+            return LONG(qMin<qint64>(65535,((2*offset+1)*32768)/extent));
         };
         auto move = [&](QPoint p) {
             INPUT event{};
@@ -75,7 +77,12 @@ std::vector<INPUT> inputSequence(const Action &a, QRect client, QRect desktop) {
             if (a.kind == Kind::Drag) {
                 if (start == end || !client.contains(end) || !desktop.contains(end)) return {};
                 const auto count = std::clamp((end-start).manhattanLength()/12, 4, 48);
-                for (int i=1; i<=count; ++i) move(start + (end-start)*(double(i)/count));
+                // Keep down, path and up together. Ease the spatial samples
+                // near both endpoints without holding a button across timers.
+                for (int i=1; i<=count; ++i) {
+                    const double t=double(i)/count;
+                    move(start + (end-start)*(t*t*(3.0-2.0*t)));
+                }
             }
             event.mi.dwFlags = right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
             seq.push_back(event);

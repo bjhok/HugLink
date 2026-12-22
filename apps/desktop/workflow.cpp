@@ -23,13 +23,14 @@ void Session::switchTo(int index) {
         scope[activeWindow].title = target->title;
     }
     releaseSource();
+    progress.resetView();
     activeWindow = index;
     query.clear();
-    show(QStringLiteral("正在切回 %1 · 停止 停止").arg(scope[index].title.left(48)));
+    show(QStringLiteral("正在切回 %1").arg(scope[index].title.left(48)));
     // Windows can delay or decline activation. Wait for the actual foreground identity,
     // never send to whichever window happens to be active when the timer fires.
     const bool requested=scope[index].activate();
-    if (!requested) show(QStringLiteral("请点一下目标窗口「%1」继续 · 停止 停止").arg(scope[index].title.left(48)));
+    if (!requested) show(QStringLiteral("请点一下目标窗口「%1」继续").arg(scope[index].title.left(48)));
     awaitTarget(task.ticket(),100);
 }
 
@@ -38,7 +39,7 @@ void Session::awaitTarget(quint64 id,int attempts) {
     const auto &choice=scope.at(activeWindow);
     if (!choice.matches()) return finish(QStringLiteral("目标窗口已更换，未提交输入"));
     if (!attempts) return finish(QStringLiteral("未能切回目标窗口，未提交输入"));
-    if (attempts==90) show(QStringLiteral("请松开按键并点一下「%1」 · 停止 停止").arg(choice.title.left(48)));
+    if (attempts==90) show(QStringLiteral("请松开按键并点一下「%1」").arg(choice.title.left(48)));
     if (attempts<100 && !((GetAsyncKeyState(VK_RETURN)|GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON)|
                           GetAsyncKeyState(VK_SHIFT)|GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_MENU)) & 0x8000)) {
         auto candidate=Target::bind(choice.handle);
@@ -62,7 +63,7 @@ void Session::remember(const Action &action) {
 
 void Session::route(Action action, quint64 id) {
     if (!task.thinking(id) || !valid()) return;
-    nodeId.clear();
+    windowNode.reset();
     if (action.kind == Kind::Switch) {
         if (action.amount > scope.size() || action.amount == activeWindow+1)
             return replan(QStringLiteral("所选窗口不在授权列表内或已在前台"));
@@ -78,13 +79,13 @@ void Session::route(Action action, quint64 id) {
         if (!task.redirect(id)) return;
         task.selected();
         if (!continuous && scope.size()<2)
-            return show(QStringLiteral("批准 发送新截图与控件检索结果 · 停止 停止"));
+            return show(QStringLiteral("批准后发送新截图与控件检索结果"), true);
         return observe();
     }
     if (action.kind == Kind::Node) {
         const auto *node = tree.at(action.amount);
         if (!node || !node->clickable()) return replan(QStringLiteral("目标控件不可见或不可用，请重新查找"));
-        nodeId = node->runtime;
+        windowNode=*node;
         action = {Kind::Click, node->bounds.center()};
     }
     query.clear();
@@ -93,7 +94,8 @@ void Session::route(Action action, quint64 id) {
 
 void Session::replan(const QString &reason) {
     if (!valid()) return;
-    if (!task.repair(task.ticket()))
+    const bool recover=autoInput && !office();
+    if (!task.repair(task.ticket(),recover))
         return finish(QStringLiteral("已停止：") + reason);
     history += QStringLiteral("失败：") + reason + '\n';
     images->image = {};
@@ -102,9 +104,9 @@ void Session::replan(const QString &reason) {
     baseline = {};
     proposed = {};
     if (!office() && !continuous && scope.size()<2)
-        return show(reason + QStringLiteral(" · 批准 发图重新规划 · 停止 停止"));
-    show(QStringLiteral("第 %1/2 次重新规划：%2 · 停止 停止").arg(task.repairCount()).arg(reason));
-    QTimer::singleShot(450, this, [this, id=task.ticket()] {
+        return show(reason + QStringLiteral(" · 批准后发图重新规划"), true);
+    show((recover ? QStringLiteral("第 %1 次重新规划 · %2") : QStringLiteral("第 %1/2 次重新规划 · %2")).arg(task.repairCount()).arg(reason));
+    QTimer::singleShot(recover ? task.recoveryDelayMs() : 450, this, [this, id=task.ticket()] {
         if (task.ticket() != id || !valid()) return;
         if (office()) return planTurn(id);
         if (!target || !target->current()) return finish(QStringLiteral("目标已改变，不再规划"));

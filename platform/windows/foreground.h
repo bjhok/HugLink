@@ -7,6 +7,7 @@ public:
     Foreground();
     ~Foreground();
     std::optional<WindowChoice> previous(bool primary=false) const;
+    std::optional<WindowChoice> current() const;
     bool unchanged(const WindowChoice &choice) const;
 private:
     HWINEVENTHOOK hook{};

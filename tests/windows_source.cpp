@@ -3,6 +3,7 @@
 #include "platform/windows/selection.h"
 #include "platform/windows/apps.h"
 #include "platform/windows/frames.h"
+#include "core/agent/screenshot.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -66,6 +67,12 @@ int main(int argc, char **argv) {
     auto source = std::make_shared<WindowFrames>(true);
     auto grab = [&] { return wait(QtConcurrent::run([&] { return source->capture(t); })); };
     const auto first = grab();
+    const auto view=Screenshot::view(1,first.size(),1440,point);
+    const auto detail=view.render(first);
+    const auto mapped=view.pixelAction({{"action","click"},{"screenshotId","s1"},{"x",48},{"y",52}});
+    const bool bound=mapped && mapped->point==point && detail.size()==QSize(512,256) &&
+        recognized && tree.at(hits.first())->bounds.contains(mapped->point);
+    printf("Screenshot detail=%dx%d mapped to UIA control=%d\n",detail.width(),detail.height(),bound);
     SendMessageW(checkbox, BM_SETCHECK, BST_CHECKED, 0);
     UpdateWindow(checkbox);
     HDC dc = GetDC(fixture);
@@ -82,5 +89,5 @@ int main(int argc, char **argv) {
     DestroyWindow(fixture);
     printf("UIA role=%s toggle=%d; WGC %dx%d -> %dx%d pixel change=%d; cancel=%d\n",
         qPrintable(before.role), toggle, first.width(), first.height(), second.width(), second.height(), frame, canceled);
-    return recognized && toggle && frame && canceled ? 0 : 1;
+    return recognized && bound && toggle && frame && canceled ? 0 : 1;
 }

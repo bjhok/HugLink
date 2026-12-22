@@ -15,12 +15,12 @@ namespace {
 std::optional<OfficeTool> app(const QString &name) {
     if (name == "word" || name == "微软文档") return OfficeTool::OpenWord;
     if (name == "excel" || name == "表格") return OfficeTool::OpenExcel;
-    if (name == "wps") return OfficeTool::Wps;
-    if (name == "edge" || name == "微软浏览器") return OfficeTool::Edge;
-    if (name == "chrome" || name == "谷歌浏览器") return OfficeTool::Chrome;
+    if (name == "wps" || name == "wps office") return OfficeTool::Wps;
+    if (name == "edge" || name == "microsoft edge" || name == "微软浏览器") return OfficeTool::Edge;
+    if (name == "chrome" || name == "google chrome" || name == "谷歌浏览器") return OfficeTool::Chrome;
     if (name == "firefox" || name == "火狐浏览器") return OfficeTool::Firefox;
     if (name == "browser" || name == "浏览器") return OfficeTool::Browser;
-    if (name == "vscode" || name == "vs code") return OfficeTool::Code;
+    if (name == "vscode" || name == "visual studio code" || name == "vs code") return OfficeTool::Code;
     if (name == "notepad" || name == QStringLiteral("记事本")) return OfficeTool::Notepad;
     if (name == "calculator" || name == QStringLiteral("计算器")) return OfficeTool::Calculator;
     if (name == "paint" || name == QStringLiteral("画图")) return OfficeTool::Paint;
@@ -96,14 +96,26 @@ QString officeRules() {
         "steps 不能用于键鼠输入或指定文件路径。");
 }
 
-std::optional<OfficeTool> authorizedApp(const QString &name, const QString &request) {
-    if (name.trimmed().isEmpty() || name.size()>64 || name!=name.trimmed() ||
-        name.contains(QRegularExpression(QStringLiteral(R"([\x00-\x1f/\\:*?"<>|])")))) return {};
-    // Exact name from this turn only. Avoid interpreting a fragment of a different executable as authority.
-    const QRegularExpression reference("(?<![A-Za-z0-9_.-])"+QRegularExpression::escape(name)+"(?![A-Za-z0-9_.-])",
+std::optional<RequestedApp> authorizedApp(const QString &name, const QString &request) {
+    // Accept typographic variants, not translations or arbitrary substrings.
+    // Resolve back to the user's spelling before dispatching Windows Search.
+    const auto normalize=[](const QString &text){ return text.normalized(QString::NormalizationForm_KC).trimmed(); };
+    const auto candidate=normalize(name);
+    static const QRegularExpression product(QStringLiteral(R"(\A[\p{L}\p{N}][\p{L}\p{N} +._-]*\z)"));
+    if (candidate.size()>64 || !product.match(candidate).hasMatch()) return {};
+    QStringList symbols;
+    for (auto ch:candidate) if (!ch.isSpace()) symbols<<QRegularExpression::escape(QString(ch));
+    const QRegularExpression reference("(?<![A-Za-z0-9_.-])"+symbols.join(" *")+"(?![A-Za-z0-9_.-])",
                                        QRegularExpression::CaseInsensitiveOption);
-    if (!reference.match(request).hasMatch()) return {};
-    return app(name.toLower()).value_or(OfficeTool::OpenApplication);
+    const auto original=reference.match(normalize(request)).captured().simplified();
+    if (original.isEmpty() || original.size()>64 || !product.match(original).hasMatch()) return {};
+    const auto compact=original.toLower().remove(' ');
+    static const QRegularExpression forbidden(QStringLiteral(
+        R"((?:\.(?:exe|lnk|bat|cmd|ps1|vbs|com|msi)$|(?:^| )-(?:-|[A-Za-z])|^(?:cmd|powershell|pwsh|wt|terminal|windows terminal|命令提示符|终端)(?: |$)))"),QRegularExpression::CaseInsensitiveOption);
+    if (forbidden.match(original).hasMatch() || forbidden.match(compact).hasMatch() || forbidden.match(candidate).hasMatch()) return {};
+    auto known=app(original.toLower());
+    if (!known) known=app(compact);
+    return RequestedApp{known.value_or(OfficeTool::OpenApplication),original};
 }
 
 std::optional<OfficePlan> parseOfficePlan(const QByteArray &json, const QString &intent) {
@@ -130,7 +142,7 @@ std::optional<OfficePlan> parseOfficePlan(const QByteArray &json, const QString 
             const auto requested = obj.value("app").toString().trimmed();
             const auto tool = authorizedApp(requested,intent);
             if (!tool) return {};
-            plan.append(OfficeStep{*tool, *tool==OfficeTool::OpenApplication ? requested : QString{}, {}});
+            plan.append(OfficeStep{tool->tool, tool->name, {}});
             continue;
         }
         if (obj.size() != 3 || !obj.value("title").isString()) return {};

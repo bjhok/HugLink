@@ -25,6 +25,10 @@ Preferences::Preferences() {
     current.provider=load(current.index);
     current.desktop=s.value("desktop",false).toBool();
     current.primary=current.desktop && s.value("primary",false).toBool();
+    current.pointerSpeed=qBound(0,s.value("pointerSpeed",1).toInt(),2);
+    current.liveScreen=current.primary && s.value("liveScreen",false).toBool();
+    current.controlHints=current.primary && s.value("controlHints",false).toBool();
+    current.verifyClicks=current.primary && s.value("verifyClicks",false).toBool();
     current.firstFrame=current.primary && s.value("firstFrame",false).toBool();
     current.automatic=s.value("automatic",false).toBool();
     current.openFiles=s.value("openFiles",true).toBool();
@@ -37,7 +41,7 @@ QString Preferences::label() const {
     return labels.at(current.index)+QStringLiteral("  ·  ")+current.provider.model;
 }
 void Preferences::notify(const QString &status) { message=status; emit edited(); }
-void Preferences::begin() { draft=current; notify(); }
+void Preferences::begin() { draft=current; emit optionsChanged(); notify(); }
 void Preferences::choose(int index) {
     if (index<0 || index>2) return;
     draft.index=index;
@@ -56,7 +60,7 @@ void Preferences::configureKey(const QString &url) {
     draft.provider.endpoint=p.endpoint;
     notify(configureCredential(p.endpoint));
 }
-bool Preferences::save(const QString &url,const QString &model,bool desktop,bool automatic,bool openFiles,bool gpu,bool selection,bool primary,bool firstFrame) {
+bool Preferences::save(const QString &url,const QString &model,bool desktop,bool automatic,bool openFiles,bool gpu,bool selection,bool primary,bool firstFrame,bool liveScreen,int pointerSpeed,bool controlHints,bool verifyClicks) {
     if (custom()) {
         draft.provider.endpoint=QUrl(url.trimmed(),QUrl::StrictMode);
         draft.provider.model=model.trimmed();
@@ -68,6 +72,10 @@ bool Preferences::save(const QString &url,const QString &model,bool desktop,bool
     s.setValue(group(index())+"model",this->model());
     s.setValue("desktop", draft.desktop=desktop);
     s.setValue("primary", draft.primary=desktop && primary);
+    s.setValue("pointerSpeed",draft.pointerSpeed=qBound(0,pointerSpeed,2));
+    s.setValue("liveScreen",draft.liveScreen=draft.primary && liveScreen);
+    s.setValue("controlHints",draft.controlHints=draft.primary && controlHints);
+    s.setValue("verifyClicks",draft.verifyClicks=draft.primary && verifyClicks);
     s.setValue("firstFrame",draft.firstFrame=draft.primary && firstFrame);
     s.setValue("automatic",draft.automatic=automatic);
     s.setValue("openFiles",draft.openFiles=openFiles);
@@ -76,6 +84,7 @@ bool Preferences::save(const QString &url,const QString &model,bool desktop,bool
     s.sync();
     if (s.status()!=QSettings::NoError) { notify(QStringLiteral("保存设置失败")); return false; }
     current=draft;
+    emit optionsChanged();
     emit saved();
     return true;
 }

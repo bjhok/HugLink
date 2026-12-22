@@ -29,16 +29,12 @@ bool openResult(OfficeTool tool, const QString &path) {
     case OfficeTool::Word:
     case OfficeTool::Excel:
     case OfficeTool::Table: return QDesktopServices::openUrl(QUrl::fromLocalFile(path));
-    case OfficeTool::Notepad: return launchSystem("notepad.exe");
-    case OfficeTool::Calculator: return launchSystem("calc.exe");
-    case OfficeTool::Paint: return launchSystem("mspaint.exe") || QDesktopServices::openUrl(QUrl("ms-paint:"));
     case OfficeTool::Documents: return !documents().isEmpty() && QDesktopServices::openUrl(QUrl::fromLocalFile(documents()));
     case OfficeTool::Web: {
         auto url = website(path);
         return url && QDesktopServices::openUrl(*url);
     }
-    case OfficeTool::OpenApplication: return searchWindowsApplication(path);
-    default: return openDesktopApplication(tool);
+    default: return false;
     }
 }
 }
@@ -72,12 +68,18 @@ void Session::runStep(quint64 id, int index) {
     }
     const auto step = plan.at(index);
     const bool creates = !step.extension().isEmpty();
-    show(QStringLiteral("自动办公 %1 / %2 · %3 · 停止 停止").arg(index+1).arg(plan.size())
+    show(QStringLiteral("自动办公 %1 / %2 · %3").arg(index+1).arg(plan.size())
         .arg(creates ? QStringLiteral("创建并核验 %1 文件").arg(step.extension()) : QStringLiteral("启动应用")));
     auto complete = [this, id, index, tool=step.tool, web=step.title, appName=step.title](const QString &path) {
         if (!task.running(id) || !valid()) return;
         if (!path.isEmpty()) resultPaths.append(path);
-        const auto &argument = tool == OfficeTool::Web ? web : tool == OfficeTool::OpenApplication ? appName : path;
+        if (path.isEmpty() && tool!=OfficeTool::Web) {
+            // Some planners return a single open step even when the request
+            // also contains a follow-up task. Verify it on screen, do not exit.
+            if (plan.size()==1 && prefs.profile().primary) return launchAndObserve(tool,appName);
+            return openApplication(tool,appName,[this,id,index]{ runStep(id,index+1); });
+        }
+        const auto &argument = tool == OfficeTool::Web ? web : path;
         if ((path.isEmpty() || openCreated) && !launch(tool,argument)) {
             if (path.isEmpty()) {
                 if (index == 0) return replan(QStringLiteral("首个应用启动失败；请换用可用的本地文件输出方式，不重复启动"));
