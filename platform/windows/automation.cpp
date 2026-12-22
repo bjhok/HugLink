@@ -209,9 +209,9 @@ static Control inspectImpl(const Target &target, std::optional<QPoint> point, bo
         (DWORD(pid) != target.pid && !hostedBy(api.Get(), element.Get(), target.window))) return result;
     // Keep unknown UIA properties distinct from an explicitly disabled target.
     if (FAILED(element->get_CurrentIsEnabled(&enabled))) return result;
-    if (!enabled) return point || screen ? Control::unavailable() : result;
+    if (!enabled) return point || screen ? Control::unavailable(QStringLiteral("键盘焦点控件被禁用")) : result;
     if (FAILED(element->get_CurrentIsOffscreen(&offscreen))) return result;
-    if (offscreen) return point || screen ? Control::unavailable() : result;
+    if (offscreen) return point || screen ? Control::unavailable(QStringLiteral("键盘焦点控件在屏幕外")) : result;
     if (FAILED(element->get_CurrentHasKeyboardFocus(&focus)) || (!point && !focus) ||
         FAILED(element->get_CurrentControlType(&type))) return result;
     result.id = runtimeId(element.Get());

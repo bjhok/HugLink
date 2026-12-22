@@ -713,8 +713,17 @@ private slots:
         rejected(R"({"action":"double_click","x":200,"y":500})","悬停后目标控件");
         reset(); clickable=false; pointLabel="Play"; replacePixels=true;
         rejected(R"({"action":"right_click","x":200,"y":500})","悬停后目标控件");
-        reset(); hoverTintSamples=3;
+        reset(); hoverFlicker=true;
         rejected(R"({"action":"click","x":200,"y":500})","悬停后目标控件");
+        reset(); hoverTintSamples=3;
+        s.ask("Click after a stable hover tint");
+        respond(R"({"action":"observe"})","latest_user_request",false);
+        respond(R"({"action":"click","x":200,"y":500})","primary display");
+        respond(R"({"action":"answer","text":"done"})",QStringLiteral("已提交").toUtf8());
+        QTRY_VERIFY(!s.active());
+        QCOMPARE(events.size(),1);
+        QCOMPARE(s.status(),QString("done"));
+        QVERIFY(hoverTintSamples>0);
         reset(); hoverTintSamples=1;
         s.ask("Click after a transient animation");
         respond(R"({"action":"observe"})","latest_user_request",false);

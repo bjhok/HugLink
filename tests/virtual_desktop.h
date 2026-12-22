@@ -104,7 +104,8 @@ static bool geometryAvailable=true;
 static int changedCrops{};
 static QString pointLabel;
 static bool replaceControl=false,replacePixels=false;
-static int hoverTintSamples=0, transientPeers=0;
+static int hoverTintSamples=0, hoverFlickerFrame=0, transientPeers=0;
+static bool hoverFlicker=false;
 static int fullShots{};
 static int afterWrite{};
 Control inspectPoint(Identity,QPoint p) {
@@ -153,6 +154,9 @@ QImage capture(QRect area) {
         image.fill(qRgb(231,239,255));
         --hoverTintSamples;
     }
+    if (hoverFlicker && area.size()!=size() && area.center()==mouse) {
+        image.fill((++hoverFlickerFrame % 2) ? qRgb(231,239,255) : qRgb(238,244,255));
+    }
     if (replacePixels && area.size()!=size() && area.center()==mouse)
         image.setPixelColor(image.rect().center(),Qt::black);
     if (area.size()!=size() && changedCrops>0) {
@@ -196,7 +200,7 @@ void reset() {
     optionsPage=false; checkedMask=0;
     pathPoints.clear(); divertPointer=false;
     unavailablePoints=blockFocusOnRead=0;
-    pointLabel.clear(); replaceControl=replacePixels=false; hoverTintSamples=transientPeers=0;
+    pointLabel.clear(); replaceControl=replacePixels=false; hoverTintSamples=hoverFlickerFrame=transientPeers=0; hoverFlicker=false;
     changedCrops=0; sample=false; fullShots=afterWrite=0; value.clear(); clickable=true; events.clear(); mouse={40,40}; active={first,first,1}; secret=false; darkScene=false; changeAfterCharacter=false; shots=0;
 }
 }

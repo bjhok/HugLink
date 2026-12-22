@@ -16,6 +16,7 @@ struct Control {
     // A positive password check (or an unspecified block) must not be retried
     // like a moving window or a temporarily unavailable UIA element.
     bool transientBlock = false;
+    QString reason; // Why a temporary block was reported; logged for diagnosis, never sent to the model.
     QRect screenBounds; // Physical UIA bounds of the exact peer under the pointer.
     std::optional<QPoint> clickCenter(QPoint proposed,QSize screen) const {
         // Never search for a nearby peer. Text selection, canvases and large
@@ -36,9 +37,10 @@ struct Control {
         if (role=="checkbox" && toggle && (*toggle==0 || *toggle==1)) return *toggle==1;
         return {};
     }
-    static Control unavailable() {
+    static Control unavailable(const QString &why=QString()) {
         Control result;
         result.blocked = result.transientBlock = true;
+        result.reason = why;
         return result;
     }
     bool protectedInput() const { return blocked && !transientBlock; }

@@ -58,6 +58,9 @@ if not exist "%out%\platforms\qoffscreen.dll" if exist "%QTDIR%\plugins\platform
   copy /y "%QTDIR%\plugins\platforms\qoffscreen.dll" "%out%\platforms\qoffscreen.dll" >nul
   if errorlevel 1 exit /b 1
 )
+rem Qt 6 looks for bundled fonts here; an empty folder avoids the startup font warning.
+if not exist "%out%\lib\fonts" mkdir "%out%\lib\fonts"
+if errorlevel 1 exit /b 1
 set "PATH=%SystemRoot%\System32;%SystemRoot%"
 set "QT_QPA_PLATFORM=offscreen"
 set "QT_QUICK_CONTROLS_STYLE=Basic"

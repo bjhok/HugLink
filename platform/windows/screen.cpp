@@ -43,11 +43,11 @@ bool canScroll(Identity origin,Identity destination) {
            GetAncestor(origin.child,GA_ROOT)==origin.window;
 }
 Control inspectPoint(Identity expected,QPoint point) {
-    if (!expected || hit(point)!=expected) return Control::unavailable();
+    if (!expected || hit(point)!=expected) return Control::unavailable(QStringLiteral("指针命中的窗口或焦点已变化"));
     return inspectScreenPoint(expected.window,expected.pid,point);
 }
 Control inspectFocus(Identity expected) {
-    if (!expected || focus()!=expected) return Control::unavailable();
+    if (!expected || focus()!=expected) return Control::unavailable(QStringLiteral("前台窗口或键盘焦点已变化"));
     // Password masking is checked even for a classic EDIT which does not expose a UIA peer.
     wchar_t cls[64]{};
     if (expected.child && GetClassNameW(expected.child,cls,64) &&

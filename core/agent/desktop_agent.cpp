@@ -204,12 +204,20 @@ DesktopTurn DesktopAgent::receive(Api api,const QByteArray &response,QSize size,
     pending=id;
     if (name=="document") {
         const auto files=parseWindowExport(json);
-        if (!files) return {DesktopTurn::Retry,QStringLiteral("文件参数不合法，未生成文件。")};
+        if (!files) {
+            log("hug.agent")->warn(QStringLiteral("文件参数未通过校验 (%1 字节): %2")
+                .arg(json.size()).arg(QString::fromUtf8(json.left(400)).simplified()));
+            return {DesktopTurn::Retry,QStringLiteral("文件参数不合法，未生成文件。")};
+        }
         DesktopTurn out{DesktopTurn::Export};
         out.files=*files;
         return out;
     }
-    return parseSteps(plan,goal,size,listed,shot);
+    const auto turn=parseSteps(plan,goal,size,listed,shot);
+    if (turn.type==DesktopTurn::Retry || turn.type==DesktopTurn::Error)
+        log("hug.agent")->warn(QStringLiteral("工具参数未通过校验 (%1 字节): %2")
+            .arg(json.size()).arg(QString::fromUtf8(json.left(400)).simplified()));
+    return turn;
 }
 bool DesktopAgent::complete(const QString &result) {
     if (pending.isEmpty()) return false;

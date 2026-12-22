@@ -44,8 +44,8 @@ struct Patch {
             const auto after=reinterpret_cast<const QRgb *>(crop.constScanLine(y));
             for (int x=0; x<crop.width(); ++x) {
                 const auto a=before[x], b=after[x];
-                if (qAbs(qRed(a)-qRed(b))>32 || qAbs(qGreen(a)-qGreen(b))>32 ||
-                    qAbs(qBlue(a)-qBlue(b))>32) return false;
+                if (qAbs(qRed(a)-qRed(b))>64 || qAbs(qGreen(a)-qGreen(b))>64 ||
+                    qAbs(qBlue(a)-qBlue(b))>64) return false;
             }
         }
         return true;
