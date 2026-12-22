@@ -1,6 +1,7 @@
 // Primary-monitor execution loop adapted from Opensky app/main.js execute() and input-guard.js.
 // See third_party/opensky/LICENSE. No task-wide HWND binding: each keyboard step has its own lease.
 #include "session.h"
+#include "core/logging.h"
 #include <algorithm>
 #include <QBuffer>
 #include <QGuiApplication>
@@ -13,6 +14,21 @@
 using namespace hug;
 namespace {
 const auto protectedNotice = QStringLiteral("检测到受保护的输入框，未操作。请手动处理并离开该输入框，再点「继续」。");
+QString turnName(DesktopTurn::Type type) {
+    switch (type) {
+    case DesktopTurn::Error: return QStringLiteral("Error");
+    case DesktopTurn::Retry: return QStringLiteral("Retry");
+    case DesktopTurn::Answer: return QStringLiteral("Answer");
+    case DesktopTurn::Input: return QStringLiteral("Input");
+    case DesktopTurn::Open: return QStringLiteral("Open");
+    case DesktopTurn::Wait: return QStringLiteral("Wait");
+    case DesktopTurn::Export: return QStringLiteral("Export");
+    case DesktopTurn::Mark: return QStringLiteral("Mark");
+    case DesktopTurn::Copy: return QStringLiteral("Copy");
+    case DesktopTurn::Inspect: return QStringLiteral("Inspect");
+    }
+    return QStringLiteral("Unknown");
+}
 struct Shot { QImage frame; QByteArray request, hash; Control focus; QSize size, imageSize; QList<Node> listed; Progress progress; Screenshot view; };
 struct PointerCheck {
     Control control;
@@ -142,6 +158,11 @@ void Session::startDisplay() {
         if (auto shell=GetShellWindow()) SetForegroundWindow(shell);
     }
     if (bar) display.barExcluded=SetWindowDisplayAffinity(bar,WDA_EXCLUDEFROMCAPTURE)!=FALSE;
+    log("hug.screen")->info(QStringLiteral("主屏模式启动 · 模型 %1 · 原生工具 %2 · 实时采样 %3 · 自动执行 %4")
+        .arg(provider.model)
+        .arg(display.agent ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(prefs.profile().liveScreen ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(autoInput ? QStringLiteral("开") : QStringLiteral("关")));
     show(QStringLiteral("主屏操作 · AI 控制鼠标和键盘"));
     readyDisplay(40);
 }
@@ -291,6 +312,10 @@ void Session::captureDisplay() {
         frame=shot.frame;
         if (prefs.profile().liveScreen) display.gate.reset(frame);
         ++display.observations;
+        log("hug.screen")->info(QStringLiteral("主屏帧 #%1 · 屏幕 %2x%3 · 截图 %4x%5 · 请求体 %6 字节 · 控件提示 %7 个")
+            .arg(display.observations).arg(shot.size.width()).arg(shot.size.height())
+            .arg(shot.imageSize.width()).arg(shot.imageSize.height())
+            .arg(shot.request.size()).arg(shot.listed.size()));
         emit changed();
         if (!task.thinking(id) || !valid()) return;
         if (display.agent) {
@@ -388,6 +413,10 @@ void Session::finishObservation(const QString &answer,bool done) {
 
 void Session::toolReply(const QByteArray &response) {
     const auto turn=display.agent->receive(provider.api,response,display.size,display.listed,shotView);
+    const QString turnDetail=turn.type==DesktopTurn::Input
+        ? QStringLiteral("%1 项动作").arg(turn.actions.size())
+        : turn.text.simplified().left(200);
+    log("hug.screen")->info(QStringLiteral("模型工具结果: %1 %2").arg(turnName(turn.type), turnDetail));
     display.waitAfter=turn.waitAfter;
     if (display.openedApp.isEmpty() && turn.type!=DesktopTurn::Wait) display.waits=0;
     switch (turn.type) {
@@ -433,6 +462,7 @@ void Session::toolReply(const QByteArray &response) {
 }
 
 void Session::openDisplay(OfficeTool tool,const QString &name) {
+    log("hug.screen")->info(QStringLiteral("主屏准备打开应用: %1").arg(name));
     if (!display.openedApp.isEmpty() && display.openedApp.compare(name,Qt::CaseInsensitive)==0) {
         history+=QStringLiteral("已经请求打开该应用，未重复启动，改为获取最新主屏。\n");
         return waitDisplay();
@@ -467,6 +497,7 @@ void Session::waitDisplay() {
 }
 
 void Session::displayReply(const QByteArray &content) {
+    log("hug.screen")->info(QStringLiteral("模型 JSON 回复: %1").arg(content.simplified().left(200)));
     if (screen::size()!=display.size || screen::focus()!=display.origin) {
         history+=QStringLiteral("显示器尺寸或前台窗口已变化，正在重新观察。\n");
         return observeDisplay();
@@ -512,6 +543,7 @@ void Session::submitBatch(Actions actions) {
     // committed input belongs in the replay guard.
     display.batch=batch;
     display.index=0;
+    log("hug.screen")->info(QStringLiteral("接受动作批次: %1 项").arg(display.actions.size()));
     advanceDisplay();
 }
 
@@ -520,6 +552,7 @@ void Session::pause() {
 }
 
 void Session::pauseDisplay(const QString &reason) {
+    log("hug.screen")->warn(QStringLiteral("任务暂停: %1").arg(reason.simplified().left(300)));
     task.pauseDisplay();
     stopFrames();
     abortRequest();
@@ -554,6 +587,7 @@ void Session::resume() {
         if (auto last=foreground.previous(true)) last->activate();
     }
     if (!task.resumeDisplay()) return;
+    log("hug.screen")->info(QStringLiteral("用户点击继续，等待输入静默后重新观察"));
     const auto quiet=display.quietMs;
     syncInput();
     display.quietUntil=budget.elapsed()+qMax(quiet,display.quietMs);
@@ -585,6 +619,7 @@ void Session::retryDisplay(const QString &reason) {
         return finish(QStringLiteral("任务状态已改变，未执行旧动作。"));
     }
     const int attempt=task.repairCount();
+    log("hug.screen")->warn(QStringLiteral("重新规划 #%1: %2").arg(attempt).arg(reason.simplified().left(300)));
     // A rejected click never transferred focus. Don't allow the next turn
     // to type into whichever editor happened to be focused before the click.
     if (display.index<display.actions.size() && proposed.clicks())
@@ -773,11 +808,13 @@ void Session::reviewDisplay() {
     if (!task.propose(task.ticket(),proposed)) return finish(QStringLiteral("动作已过期"));
     if (autoInput) return commitDisplay();
     if (!patch.pixels.isNull()) images->image=patch.marked();
+    log("hug.screen")->info(QStringLiteral("等待批准: %1").arg(preview.simplified().left(200)));
     show(QStringLiteral("主屏 %1/%2 · %3\n请在对话条点击批准或停止").arg(display.index+1).arg(display.actions.size()).arg(preview), true);
 }
 
 void Session::commitDisplay() {
     if (!valid() || !task.consume(task.ticket())) return;
+    log("hug.screen")->info(QStringLiteral("提交主屏动作: %1").arg(preview.simplified().left(200)));
     images->image={};
     if (needsApproval) show(QStringLiteral("已批准 · 正在复核目标"));
     const auto id=task.ticket();
@@ -1005,6 +1042,7 @@ void Session::displaySubmitted() {
         display.lastBatch=display.batch;
         display.lastFrameHash=display.frameHash;
     }
+    log("hug.screen")->info(QStringLiteral("主屏已提交动作 #%1: %2").arg(display.submitted).arg(preview.simplified().left(200)));
     task.review(id,Evidence::Unknown,false);
     history+=QStringLiteral("已提交，需核对画面：")+preview+'\n';
     display.clicked={};

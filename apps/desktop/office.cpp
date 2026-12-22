@@ -1,4 +1,5 @@
 #include "session.h"
+#include "core/logging.h"
 #include "platform/windows/apps.h"
 #include "core/policy/web.h"
 #include <QDesktopServices>
@@ -54,6 +55,7 @@ void Session::runPlan(const OfficePlan &steps, quint64 id) {
     if (!valid() || !task.beginRun(id)) return;
     if (steps.isEmpty() || steps.front().tool == OfficeTool::Unsupported)
         return finish(QStringLiteral("模型无法完成此请求，未执行操作。"));
+    log("hug.office")->info(QStringLiteral("开始执行计划: %1 步").arg(steps.size()));
     plan = steps;
     resultPaths.clear();
     runStep(id, 0);
@@ -68,11 +70,17 @@ void Session::runStep(quint64 id, int index) {
     }
     const auto step = plan.at(index);
     const bool creates = !step.extension().isEmpty();
+    log("hug.office")->info(QStringLiteral("步骤 %1/%2: %3").arg(index+1).arg(plan.size())
+        .arg(creates ? QStringLiteral("创建 %1「%2」").arg(step.extension(), step.title)
+                     : QStringLiteral("打开应用「%1」").arg(step.title)));
     show(QStringLiteral("自动办公 %1 / %2 · %3").arg(index+1).arg(plan.size())
         .arg(creates ? QStringLiteral("创建并核验 %1 文件").arg(step.extension()) : QStringLiteral("启动应用")));
     auto complete = [this, id, index, tool=step.tool, web=step.title, appName=step.title](const QString &path) {
         if (!task.running(id) || !valid()) return;
-        if (!path.isEmpty()) resultPaths.append(path);
+        if (!path.isEmpty()) {
+            log("hug.office")->info(QStringLiteral("文件已生成并回读核验: %1").arg(QDir::toNativeSeparators(path)));
+            resultPaths.append(path);
+        }
         if (path.isEmpty() && tool!=OfficeTool::Web) {
             // Some planners return a single open step even when the request
             // also contains a follow-up task. Verify it on screen, do not exit.
@@ -86,6 +94,7 @@ void Session::runStep(quint64 id, int index) {
                 return finish(QStringLiteral("无法启动应用，已保留完成的步骤，不重复执行"));
             }
             // Failure to open an otherwise verified document must not lose subsequent outputs.
+            log("hug.office")->warn(QStringLiteral("文件已保存但无法自动打开: %1").arg(QDir::toNativeSeparators(path)));
             ++unopened;
         }
         QTimer::singleShot(0, this, [this, id, index] { runStep(id, index+1); });

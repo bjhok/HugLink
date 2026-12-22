@@ -27,6 +27,8 @@ copy /y "%app%" "%out%\HugLink.exe" >nul
 if errorlevel 1 exit /b 1
 copy /y "%root%\third_party\opensky\LICENSE" "%out%\Opensky-LICENSE.txt" >nul
 if errorlevel 1 exit /b 1
+copy /y "%root%\third_party\log4qt\LICENSE" "%out%\Log4Qt-LICENSE.txt" >nul
+if errorlevel 1 exit /b 1
 (
   echo [Paths]
   echo Prefix=.

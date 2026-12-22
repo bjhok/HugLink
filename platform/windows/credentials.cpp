@@ -1,4 +1,5 @@
 #include "credentials.h"
+#include "core/logging.h"
 #include "core/agent/provider.h"
 #include <qt_windows.h>
 #include <wincred.h>
@@ -54,6 +55,10 @@ QString configureCredential(const QUrl &endpoint) {
     } else if (result != ERROR_CANCELLED) {
         status = QStringLiteral("无法打开 Windows 凭据窗口（%1）").arg(result);
     }
+    if (result == NO_ERROR && status.startsWith(QStringLiteral("已保存")))
+        log("hug.prefs")->info(QStringLiteral("API Key 已写入 Windows 凭据管理器: 主机 %1").arg(host.empty() ? QStringLiteral("(本地)") : QString::fromStdWString(host)));
+    else
+        log("hug.prefs")->warn(QStringLiteral("API Key 未保存: %1").arg(status));
     SecureZeroMemory(secret, sizeof(secret));
     return status;
 }

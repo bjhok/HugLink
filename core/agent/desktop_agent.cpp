@@ -1,5 +1,6 @@
 // Windows C++ port of Opensky's commands.js and chat-completions.js tool loop.
 #include "desktop_agent.h"
+#include "core/logging.h"
 #include "progress.h"
 #include <QJsonDocument>
 
@@ -196,6 +197,7 @@ DesktopTurn DesktopAgent::receive(Api api,const QByteArray &response,QSize size,
     const auto json=local ? compact(args.toObject()) : args.toString().toUtf8();
     if (json.size()>128*1024) return bad;
     const auto plan=QJsonDocument::fromJson(json).object();
+    log("hug.agent")->info(QStringLiteral("原生工具调用: %1 · id=%2 · 参数 %3 字节").arg(name, id.left(48)).arg(json.size()));
     messages.append(message("user",seen.isEmpty()?goal:QStringLiteral("Updated screen after the tool result.")));
     messages.append(Object{{"role","assistant"},{"content",content.isUndefined()?QJsonValue(QJsonValue::Null):content},{"tool_calls",calls}});
     seen.insert(id);

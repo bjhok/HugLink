@@ -1,4 +1,5 @@
 #include "session.h"
+#include "core/logging.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QtConcurrent/QtConcurrentRun>
@@ -26,6 +27,8 @@ void Session::switchTo(int index) {
     progress.resetView();
     activeWindow = index;
     query.clear();
+    log("hug.session")->info(QStringLiteral("切换目标窗口 [%1/%2]: %3")
+        .arg(index+1).arg(scope.size()).arg(scope[index].title.left(80)));
     show(QStringLiteral("正在切回 %1").arg(scope[index].title.left(48)));
     // Windows can delay or decline activation. Wait for the actual foreground identity,
     // never send to whichever window happens to be active when the timer fires.
@@ -44,6 +47,7 @@ void Session::awaitTarget(quint64 id,int attempts) {
                           GetAsyncKeyState(VK_SHIFT)|GetAsyncKeyState(VK_CONTROL)|GetAsyncKeyState(VK_MENU)) & 0x8000)) {
         auto candidate=Target::bind(choice.handle);
         if (candidate && candidate->window==choice.handle && choice.matches()) {
+            log("hug.session")->info(QStringLiteral("已锁定目标窗口: %1").arg(choice.title.left(80)));
             target=std::move(candidate);
             task.selected();
             frames=std::make_shared<WindowFrames>(gpu);
@@ -63,6 +67,7 @@ void Session::remember(const Action &action) {
 
 void Session::route(Action action, quint64 id) {
     if (!task.thinking(id) || !valid()) return;
+    log("hug.session")->info(QStringLiteral("模型动作: %1").arg(action.preview().simplified().left(200)));
     windowNode.reset();
     if (action.kind == Kind::Switch) {
         if (action.amount > scope.size() || action.amount == activeWindow+1)
@@ -94,6 +99,7 @@ void Session::route(Action action, quint64 id) {
 
 void Session::replan(const QString &reason) {
     if (!valid()) return;
+    log("hug.session")->warn(QStringLiteral("重新规划: %1").arg(reason.simplified().left(300)));
     const bool recover=autoInput && !office();
     if (!task.repair(task.ticket(),recover))
         return finish(QStringLiteral("已停止：") + reason);

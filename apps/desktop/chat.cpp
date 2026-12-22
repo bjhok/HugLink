@@ -1,4 +1,5 @@
 #include "session.h"
+#include "core/logging.h"
 #include "platform/windows/apps.h"
 #include "platform/windows/credentials.h"
 #include <QJsonDocument>
@@ -25,15 +26,30 @@ void Session::rememberTurn(const QString &answer) {
 // There is a single entry to the agent. No parsing of utterances into executable actions.
 void Session::ask(const QString &text) {
     if (active() || text.trimmed().isEmpty()) return;
-    if (text.size()>2000) return show(QStringLiteral("一次最多 2000 字"));
-    if (capturing) return show(QStringLiteral("上次截图正在释放，请稍后重试"));
+    if (text.size()>2000) {
+        log("hug.session")->warn(QStringLiteral("消息超过 2000 字，未发送"));
+        return show(QStringLiteral("一次最多 2000 字"));
+    }
+    if (capturing) {
+        log("hug.session")->warn(QStringLiteral("上次截图正在释放，忽略本次提交"));
+        return show(QStringLiteral("上次截图正在释放，请稍后重试"));
+    }
     const auto &settings=prefs.profile();
     provider=settings.provider;
     if (!provider.valid() || (deepSeek() && credential(provider.endpoint).isEmpty())) {
+        log("hug.session")->warn(QStringLiteral("模型配置不完整或缺少密钥 · 服务索引 %1").arg(settings.index));
         show(QStringLiteral("请先在连接设置中配置模型和密钥"));
         emit setupNeeded();
         return;
     }
+    log("hug.session")->info(QStringLiteral("用户请求: %1").arg(text.simplified().left(300)));
+    log("hug.session")->info(QStringLiteral("当前配置: %1 · 模型 %2 · 桌面权限 %3 · 主屏 %4 · 首轮发图 %5 · 实时采样 %6 · 自动执行 %7")
+        .arg(provider.endpoint.toString(), provider.model)
+        .arg(settings.desktop ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(settings.primary ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(settings.firstFrame ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(settings.liveScreen ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(settings.automatic ? QStringLiteral("开") : QStringLiteral("关")));
     if (settings.desktop && !installInputGuard()) return show(QStringLiteral("无法启用人工接管监测"));
     previous=settings.desktop ? foreground.previous(settings.primary) : std::nullopt;
     officeMode=true;
@@ -53,6 +69,7 @@ void Session::ask(const QString &text) {
 }
 void Session::planTurn(quint64 id) {
     const auto &profile=prefs.profile();
+    log("hug.session")->info(QStringLiteral("请求模型规划下一步"));
     send(provider.planRequest(goal,history,profile.desktop,profile.primary),id);
 }
 bool Session::handleConversation(const QByteArray &content) {
@@ -80,6 +97,7 @@ bool Session::handleConversation(const QByteArray &content) {
 }
 
 void Session::launchAndObserve(OfficeTool tool,const QString &name) {
+    log("hug.session")->info(QStringLiteral("模型请求打开应用: %1").arg(name));
     openApplication(tool,name,[this,name]{
         // A splash screen can disappear between activation and capture. In
         // primary mode never reactivate the old foreground or bind to a splash.
@@ -98,6 +116,7 @@ void Session::openApplication(OfficeTool tool,const QString &name,Opened done) {
     if (!valid()) return;
     const auto argument=tool==OfficeTool::OpenApplication ? name : QString{};
     if (launcher || tool==OfficeTool::Documents) {
+        log("hug.session")->info(QStringLiteral("打开应用或文件夹: %1").arg(argument.isEmpty() ? name : argument));
         if (!launch(tool,argument)) return finish(QStringLiteral("无法打开目标应用或文件夹"));
         return done();
     }
@@ -106,6 +125,7 @@ void Session::openApplication(OfficeTool tool,const QString &name,Opened done) {
         if (checked.contains(window.process)) continue;
         checked.insert(window.process);
         if (!matchesApplication(window.process,tool,argument)) continue;
+        log("hug.session")->info(QStringLiteral("复用已运行窗口: %1").arg(window.title.left(80)));
         if (!window.activate()) show(QStringLiteral("已找到运行中的应用，请点击该窗口继续"));
         else show(QStringLiteral("正在切换到已运行的应用…"));
         return waitForLaunch(tool,argument,40,done);
@@ -114,6 +134,7 @@ void Session::openApplication(OfficeTool tool,const QString &name,Opened done) {
     if (query.isEmpty() || screen::held() || !beginWindowsSearch())
         return finish(QStringLiteral("未能打开 Windows 搜索，请松开按键后重试"));
     syncInput();
+    log("hug.session")->info(QStringLiteral("通过 Windows 搜索打开: %1").arg(query));
     show(QStringLiteral("正在通过 Windows 搜索打开 %1…").arg(query));
     waitForSearch(query,30,[this,tool,argument,done]{ waitForLaunch(tool,argument,80,done); });
 }
@@ -156,6 +177,10 @@ void Session::desktopTurn(std::optional<OfficeTool> additional) {
     if (settings.primary) return startDisplay();
     if (!previous || !foreground.unchanged(*previous))
         return finish(QStringLiteral("请先点一下要操作的应用，再回到对话条提问。未发送截图。"));
+    log("hug.session")->info(QStringLiteral("进入单窗口桌面模式: %1 · 自动执行 %2 · 实时采样 %3")
+        .arg(previous->title.left(80))
+        .arg(settings.automatic ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(settings.liveScreen ? QStringLiteral("开") : QStringLiteral("关")));
     officeMode=false;
     selectionAllowed=settings.selection && nativeFeatures();
     continuous=nativeFeatures();

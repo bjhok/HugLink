@@ -1,4 +1,5 @@
 #include "office.h"
+#include "core/logging.h"
 #include "core/policy/web.h"
 #include "core/documents/ooxml.h"
 #include <QDateTime>
@@ -171,19 +172,30 @@ std::optional<OfficePlan> parseWindowExport(const QByteArray &json) {
 }
 
 QString saveNewDocument(const QString &directory, const OfficeStep &step) {
-    if (step.extension().isEmpty() || !QDir::isAbsolutePath(directory)) return {};
+    if (step.extension().isEmpty() || !QDir::isAbsolutePath(directory)) {
+        log("hug.office")->warn(QStringLiteral("保存文档失败: 扩展名或输出目录无效 (%1)").arg(directory));
+        return {};
+    }
     auto bytes = step.bytes;
     if (step.tool == OfficeTool::Word) bytes = ooxml::word(step.title, QString::fromUtf8(step.bytes));
     if (step.tool == OfficeTool::Excel) bytes = ooxml::excel(step.rows);
-    if (bytes.isEmpty() || !QDir().mkpath(directory)) return {};
+    if (bytes.isEmpty() || !QDir().mkpath(directory)) {
+        log("hug.office")->warn(QStringLiteral("保存文档失败: 无法生成内容或创建目录 %1").arg(QDir::toNativeSeparators(directory)));
+        return {};
+    }
     const auto name = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-") + safeTitle(step.title)
         + "-" + QUuid::createUuid().toString(QUuid::Id128).left(8) + step.extension();
     QFile file(QDir(directory).filePath(name));
-    if (!file.open(QIODevice::ReadWrite | QIODevice::NewOnly)) return {};
+    if (!file.open(QIODevice::ReadWrite | QIODevice::NewOnly)) {
+        log("hug.office")->error(QStringLiteral("保存文档失败: 无法创建 %1 (%2)").arg(QDir::toNativeSeparators(file.fileName()), file.errorString()));
+        return {};
+    }
     if (file.write(bytes) != bytes.size() || !file.flush() || !file.seek(0) || file.readAll() != bytes) {
+        log("hug.office")->error(QStringLiteral("保存文档失败: 写入或回读校验不一致 %1").arg(QDir::toNativeSeparators(file.fileName())));
         file.remove();
         return {};
     }
+    log("hug.office")->info(QStringLiteral("已写入文件: %1 (%2 字节)").arg(QDir::toNativeSeparators(file.fileName())).arg(bytes.size()));
     return file.fileName();
 }
 }

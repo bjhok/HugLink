@@ -1,4 +1,5 @@
 #include "provider.h"
+#include "core/logging.h"
 #include "progress.h"
 #include "office.h"
 #include "core/policy/action.h"
@@ -142,16 +143,39 @@ QByteArray Provider::planRequest(const QString &task, const QString &history, bo
 }
 
 QByteArray Provider::content(const QByteArray &response) const {
+    const auto preview=[&response] {
+        return QString::fromUtf8(response.left(300)).simplified();
+    };
     auto root = QJsonDocument::fromJson(response).object();
-    if (root.contains("error")) return {};
+    if (root.contains("error")) {
+        log("hug.agent")->warn(QStringLiteral("模型响应包含 error 字段: %1").arg(preview()));
+        return {};
+    }
     if (api != Api::Ollama) {
         const auto choices = root.value("choices").toArray();
-        if (choices.size() != 1) return {};
+        if (choices.size() != 1) {
+            log("hug.agent")->warn(QStringLiteral("模型响应 choices 数量异常（%1）: %2").arg(choices.size()).arg(preview()));
+            return {};
+        }
         root = choices.first().toObject();
-        if (root.value("finish_reason").toString() != "stop") return {};
-    } else if (!root.value("done").toBool()) return {};
+        const auto reason = root.value("finish_reason").toString();
+        if (reason != "stop") {
+            log("hug.agent")->warn(QStringLiteral("模型响应未正常结束 finish_reason=%1: %2").arg(reason, preview()));
+            return {};
+        }
+    } else if (!root.value("done").toBool()) {
+        log("hug.agent")->warn(QStringLiteral("Ollama 响应未完成: %1").arg(preview()));
+        return {};
+    }
     const auto message = root.value("message").toObject();
-    if (message.contains("tool_calls") || message.contains("function_call")) return {};
-    return message.value("content").toString().toUtf8();
+    if (message.contains("tool_calls") || message.contains("function_call")) {
+        log("hug.agent")->debug(QStringLiteral("模型响应为工具调用而非文本内容"));
+        return {};
+    }
+    const auto text = message.value("content").toString();
+    if (text.trimmed().isEmpty()) {
+        log("hug.agent")->debug(QStringLiteral("模型响应文本为空: %1").arg(preview()));
+    }
+    return text.toUtf8();
 }
 }

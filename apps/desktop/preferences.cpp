@@ -1,4 +1,5 @@
 #include "preferences.h"
+#include "core/logging.h"
 #include "platform/windows/credentials.h"
 #include <QSettings>
 using namespace hug;
@@ -56,16 +57,25 @@ void Preferences::configureKey(const QString &url) {
     auto p=draft.provider;
     if (custom()) p.endpoint=QUrl(url.trimmed(),QUrl::StrictMode);
     p.model="test";
-    if (custom() && !p.valid()) return notify(QStringLiteral("请检查接口地址"));
+    if (custom() && !p.valid()) {
+        log("hug.prefs")->warn(QStringLiteral("配置密钥中止: 接口地址无效"));
+        return notify(QStringLiteral("请检查接口地址"));
+    }
     draft.provider.endpoint=p.endpoint;
-    notify(configureCredential(p.endpoint));
+    const auto status=configureCredential(p.endpoint);
+    log("hug.prefs")->info(QStringLiteral("配置密钥 (%1): %2").arg(p.endpoint.host(), status));
+    notify(status);
 }
 bool Preferences::save(const QString &url,const QString &model,bool desktop,bool automatic,bool openFiles,bool gpu,bool selection,bool primary,bool firstFrame,bool liveScreen,int pointerSpeed,bool controlHints,bool verifyClicks) {
     if (custom()) {
         draft.provider.endpoint=QUrl(url.trimmed(),QUrl::StrictMode);
         draft.provider.model=model.trimmed();
     }
-    if (!draft.provider.valid()) { notify(QStringLiteral("请检查模型和接口地址，仅本机可用 HTTP")); return false; }
+    if (!draft.provider.valid()) {
+        log("hug.prefs")->warn(QStringLiteral("保存设置失败: 模型或接口地址无效"));
+        notify(QStringLiteral("请检查模型和接口地址，仅本机可用 HTTP"));
+        return false;
+    }
     QSettings s;
     s.setValue("service",index());
     s.setValue(group(index())+"url",endpoint());
@@ -82,7 +92,24 @@ bool Preferences::save(const QString &url,const QString &model,bool desktop,bool
     s.setValue("gpu",draft.gpu=gpu);
     s.setValue("selection",draft.selection=selection && desktop);
     s.sync();
-    if (s.status()!=QSettings::NoError) { notify(QStringLiteral("保存设置失败")); return false; }
+    if (s.status()!=QSettings::NoError) {
+        log("hug.prefs")->error(QStringLiteral("保存设置失败: QSettings 状态 %1").arg(int(s.status())));
+        notify(QStringLiteral("保存设置失败"));
+        return false;
+    }
+    log("hug.prefs")->info(QStringLiteral("设置已保存: %1 · 模型 %2 · 桌面权限 %3 · 主屏 %4 · 自动执行 %5 · 实时采样 %6 · 首轮发图 %7 · 控件提示 %8 · 落点复核 %9 · 指针速度 %10 · 打开文件 %11 · GPU 采集 %12 · Office 选区 %13")
+        .arg(draft.provider.endpoint.toString(), draft.provider.model)
+        .arg(draft.desktop ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(draft.primary ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(draft.automatic ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(draft.liveScreen ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(draft.firstFrame ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(draft.controlHints ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(draft.verifyClicks ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(draft.pointerSpeed)
+        .arg(draft.openFiles ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(draft.gpu ? QStringLiteral("开") : QStringLiteral("关"))
+        .arg(draft.selection ? QStringLiteral("开") : QStringLiteral("关")));
     current=draft;
     emit optionsChanged();
     emit saved();

@@ -1,4 +1,5 @@
 #include "session.h"
+#include "core/logging.h"
 #include <QAbstractNativeEventFilter>
 #include <QCoreApplication>
 
@@ -61,6 +62,8 @@ private:
 bool Session::installInputGuard() {
     inputGuard=std::make_shared<InputGuard>(*this,bar);
     emergencyKey=inputGuard->registered;
+    hug::log("hug.session")->info(emergencyKey ? QStringLiteral("F8 全局停止键注册成功")
+                                               : QStringLiteral("F8 全局停止键注册失败（可能被其他程序占用），仅支持界面停止"));
     return true;
 }
 void Session::removeInputGuard() {

@@ -1,4 +1,5 @@
 #include "session.h"
+#include "core/logging.h"
 #include "platform/windows/selection.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QFutureWatcher>
@@ -62,6 +63,7 @@ void Session::show(const QString &text, bool approval) {
     emit changed();
 }
 void Session::finish(const QString &text) {
+    log("hug.session")->info(QStringLiteral("任务结束: %1").arg(text.simplified().left(400)));
     rememberTurn(text);
     stopFrames();
     restoreBar();
@@ -104,6 +106,7 @@ void Session::finish(const QString &text) {
 }
 void Session::abortRequest() {
     if (reply) {
+        log("hug.session")->debug(QStringLiteral("中止尚未完成的模型请求"));
         auto old = reply;
         reply = nullptr;
         old->disconnect(this);
@@ -112,7 +115,10 @@ void Session::abortRequest() {
     }
 }
 void Session::cancel() {
-    if (active()) finish(QStringLiteral("已停止 · 已提交的输入或文件不会自动撤销"));
+    if (active()) {
+        log("hug.session")->warn(QStringLiteral("收到停止请求"));
+        finish(QStringLiteral("已停止 · 已提交的输入或文件不会自动撤销"));
+    }
 }
 bool Session::valid() {
     if (!active()) return false;
@@ -141,10 +147,13 @@ void Session::confirm() {
     if (display.active && task.phase()!=Task::Approval) return;
     switch (task.phase()) {
     case Task::Consent:
+        log("hug.session")->info(QStringLiteral("用户同意发送窗口截图"));
         return observe();
     case Task::Reviewing:
+        log("hug.session")->info(QStringLiteral("用户确认继续下一轮"));
         return nextRound();
     case Task::Approval:
+        log("hug.session")->info(QStringLiteral("用户批准待执行动作"));
         if (display.active) { syncInput(); return commitDisplay(); }
         if (!capturing) checkBefore();
         return;
@@ -155,6 +164,7 @@ void Session::confirm() {
 struct Observation { QImage source; QByteArray payload; Control focus; Tree controls; Progress progress; Screenshot view; QList<int> shown; };
 void Session::lookAgain(std::optional<QPoint> center) {
     if (++lookRequests>3) {
+        log("hug.session")->warn(QStringLiteral("连续 %1 次查看仍无动作").arg(lookRequests));
         if (autoInput) {
             lookRequests=0;
             const auto reason=QStringLiteral("多次查看仍没有操作。请检查完整画面，选择其他明确路径，或说明缺少什么信息。");
@@ -164,6 +174,8 @@ void Session::lookAgain(std::optional<QPoint> center) {
         return finish(QStringLiteral("多次查看仍没有操作，请核对目标。"));
     }
     inspectCenter=center;
+    log("hug.session")->info(center ? QStringLiteral("请求局部放大观察 (%1,%2)").arg(center->x()).arg(center->y())
+                                    : QStringLiteral("请求重新观察完整窗口"));
     history+=center ? QStringLiteral("仅放大观察，尚未点击。\n") : QStringLiteral("重新检查完整窗口，未操作。\n");
     if (display.active) return observeDisplay();
     if (!target || !task.redirect(task.ticket())) return finish(QStringLiteral("窗口观察已失效"));
@@ -175,6 +187,7 @@ void Session::lookAgain(std::optional<QPoint> center) {
 }
 void Session::observe(std::optional<Control> expected) {
     if (!task.observe()) return finish(QStringLiteral("无法继续观察"));
+    log("hug.session")->info(QStringLiteral("第 %1 轮 · 观察窗口并规划下一步").arg(task.round()));
     show(QStringLiteral("第 %1 轮 · 观察窗口并规划下一步").arg(task.round()));
     capturing = true;
     auto watcher = new QFutureWatcher<Observation>(this);
@@ -195,6 +208,9 @@ void Session::observe(std::optional<Control> expected) {
         if (observed.blocked) return finish(QStringLiteral("焦点已变化、受保护或无法确认，未发送截图"));
         frame = result.source;
         if (payload.isEmpty()) return finish(gpu ? QStringLiteral("GPU 采集失败，请检查窗口或手动取消 GPU 选项重试") : QStringLiteral("窗口截图失败，未发送"));
+        log("hug.session")->info(QStringLiteral("第 %1 轮窗口截图: %2x%3 · JPEG %4 字节 · 控件提示 %5 个")
+            .arg(task.round()).arg(result.source.width()).arg(result.source.height())
+            .arg(payload.size()).arg(result.shown.size()));
         emit changed();
         if (!task.thinking(id) || !valid()) return;
         send(payload, id);
@@ -237,9 +253,15 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
     QNetworkRequest req(provider.endpoint);
     prepareRequest(req);
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
+    log("hug.session")->info(QStringLiteral("请求模型: %1 · 模型 %2 · 请求体 %3 字节%4")
+        .arg(provider.endpoint.toString(), provider.model).arg(payload.size())
+        .arg(checkingPoint ? QStringLiteral(" · 落点复核") : QString()));
     if (provider.api != Api::Ollama) {
         auto key = credential(provider.endpoint);
-        if (deepSeek() && key.isEmpty()) return finish(QStringLiteral("未找到 DeepSeek 密钥，未发送截图"));
+        if (deepSeek() && key.isEmpty()) {
+            log("hug.session")->warn(QStringLiteral("未找到 DeepSeek 密钥，未发送请求"));
+            return finish(QStringLiteral("未找到 DeepSeek 密钥，未发送截图"));
+        }
         if (!key.isEmpty()) req.setRawHeader("Authorization", "Bearer " + key);
         key.fill(0);
     }
@@ -265,6 +287,7 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
     });
     QTimer::singleShot(90000, request, [this, id, request] {
         if (reply!=request || task.ticket()!=id) return;
+        log("hug.session")->warn(QStringLiteral("模型请求超过 90 秒未响应"));
         if (canPause()) return pauseDisplay(QStringLiteral("模型超时，任务已暂停。网络恢复后点「继续」重新观察。"));
         finish(QStringLiteral("模型超时，已停止"));
     });
@@ -279,6 +302,8 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
         if (task.ticket() != id || !valid()) return;
         if (display.active) stopFrames();
         const int status = result->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        log("hug.session")->info(QStringLiteral("模型响应: HTTP %1 · 网络错误 %2")
+            .arg(status).arg(result->error()==QNetworkReply::NoError ? QStringLiteral("无") : result->errorString()));
         if (canPause() && (status==402 || status==429))
             return pauseDisplay(QStringLiteral("模型额度不足或请求受限（HTTP %1），已暂停并保留任务。恢复后点「继续」。").arg(status));
         if (result->error() != QNetworkReply::NoError || status != 200)
@@ -288,6 +313,7 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
             return observeDisplay();
         }
         if (display.active && display.stale) {
+            log("hug.session")->info(QStringLiteral("等待模型回复期间画面变化，丢弃旧回复（连续第 %1 次）").arg(display.staleTurns+1));
             if (++display.staleTurns>=3) {
                 if (autoInput) return retryDisplay(QStringLiteral("画面持续变化，已丢弃旧回复，等待稳定后重新观察。"));
                 return pauseDisplay(QStringLiteral("画面持续变化，已丢弃旧回复。请等界面稳定后继续。"));
@@ -304,6 +330,8 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
             const auto verdict=QJsonDocument::fromJson(provider.content(result->readAll())).object();
             if (verdict.size()!=1 || !verdict.value("on_target").isBool())
                 return retryDisplay(QStringLiteral("落点复核未通过，模型返回格式无效，未移动或点击。请重新观察。"));
+            log("hug.session")->info(QStringLiteral("落点复核结果: %1")
+                .arg(verdict.value("on_target").toBool() ? QStringLiteral("通过") : QStringLiteral("未通过")));
             if (!verdict.value("on_target").toBool()) {
                 // Reacquire pixels, never magnify the stale frame or move the pointer.
                 if (shotView.serial && !shotView.detail) inspectCenter=proposed.point;

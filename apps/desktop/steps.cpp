@@ -1,4 +1,5 @@
 #include "session.h"
+#include "core/logging.h"
 #include "core/policy/delegation.h"
 #include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
@@ -58,6 +59,7 @@ void Session::prepareAction(const Action &action, quint64 id) {
         if (!task.propose(id, proposed)) return;
         if (autoInput) return checkBefore();
         const auto role = baseline.role.isEmpty() ? QStringLiteral("视觉定位") : "UIA · " + baseline.role;
+        log("hug.session")->info(QStringLiteral("等待批准: %1 · %2").arg(role, preview.simplified().left(200)));
         show(QStringLiteral("第 %1 轮 · %2\n%3\n请在对话条点击批准或停止").arg(task.round()).arg(role, preview), true);
     });
     watcher->setFuture(QtConcurrent::run([window=*target, point=at(action)] { return inspect(window, point); }));
@@ -97,6 +99,7 @@ void Session::execute(quint64 id) {
     endPatch = {};
     if (!task.approve(id, *target))
         return finish(target->inputError.isEmpty() ? QStringLiteral("目标已改变，未完成输入，不自动重试") : target->inputError);
+    log("hug.session")->info(QStringLiteral("提交单窗口动作: %1").arg(preview.simplified().left(200)));
     remember(proposed);
     task.inputSubmitted(id);
     if (proposed.kind!=Kind::Move) {
@@ -125,6 +128,7 @@ void Session::checkAfter(quint64 id) {
         const auto evidence = review.evidence;
         windowEvidence=evidence;
         const auto report = evidenceText(evidence);
+        log("hug.session")->info(QStringLiteral("动作核验结果: %1").arg(report));
         history += QStringLiteral("核验：") + report + '\n';
         baseline = {};
         patch = {};
