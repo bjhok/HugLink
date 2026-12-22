@@ -78,7 +78,7 @@ call tools\build-package.cmd
 
 ## 日志
 
-程序通过内置的 Log4Qt 1.6.0（源码位于 `third_party/log4qt`，取自 HJBQ）把运行日志写入 `logs\HugLink.log`（相对 `HugLink.exe` 所在目录），UTF-8 编码，单文件超过 5 MB 滚动，保留最近 5 份备份。程序目录不可写时自动改用 `%LOCALAPPDATA%\HugLink\HugLink\logs\`；可用环境变量 `HUG_LOG_DIR` 指定其他目录。
+程序通过内置的 Log4Qt 1.6.0（源码位于 `third_party/log4qt`，取自 HJBQ）把运行日志写入 `logs\HugLink_yyyyMMdd_HHmmss.log`（相对 `HugLink.exe` 所在目录；每次运行按启动时间新建文件，不覆盖历史日志），UTF-8 编码，单文件超过 5 MB 滚动，保留最近 5 份备份。程序目录不可写时自动改用 `%LOCALAPPDATA%\HugLink\HugLink\logs\`；可用环境变量 `HUG_LOG_DIR` 指定其他目录。
 
 日志记录启动/退出、用户请求、模型配置与请求响应状态、截图与动作批次、审批/暂停/继续/停止、重新规划原因、文件生成与核验、凭据保存等关键事件，同时通过 Log4Qt 接管 Qt 自身消息（包括 QML 警告）。不记录 API Key 和截图内容。单元测试不初始化日志，不会生成日志文件。分发时 `dist` 目录附 `Log4Qt-LICENSE.txt`（Apache-2.0）。
 

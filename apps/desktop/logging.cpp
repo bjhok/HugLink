@@ -1,5 +1,6 @@
 #include "core/logging.h"
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -59,10 +60,14 @@ QString initLogging() {
     const auto layout = makeLayout();
 
     // File output: prefer <exe>/logs for the portable package, then user data.
+    // Each run creates a new timestamped file so previous runs are preserved.
+    const auto now=QDateTime::currentDateTime();
     for (const auto &dir : candidateLogDirs()) {
         if (!ensureWritableDir(dir)) continue;
-        const auto path = QDir(dir).filePath(QStringLiteral("HugLink.log"));
-        auto *file = new Log4Qt::RollingFileAppender(layout, path, true);
+        auto path=QDir(dir).filePath(QStringLiteral("HugLink_%1.log").arg(now.toString(QStringLiteral("yyyyMMdd_HHmmss"))));
+        if (QFileInfo::exists(path))
+            path=QDir(dir).filePath(QStringLiteral("HugLink_%1.log").arg(now.toString(QStringLiteral("yyyyMMdd_HHmmss_zzz"))));
+        auto *file = new Log4Qt::RollingFileAppender(layout, path, false);
         file->setName(QStringLiteral("HugLinkFile"));
         file->setEncoding(QStringConverter::Encoding::Utf8);
         file->setMaximumFileSize(maxLogSize);
