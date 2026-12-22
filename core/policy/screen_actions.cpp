@@ -5,6 +5,13 @@
 #include <QJsonObject>
 
 namespace hug {
+bool containsClick(const QJsonArray &steps) {
+    for (const auto &step:steps) {
+        const auto kind=step.toObject().value("action").toString();
+        if (kind=="click" || kind=="choose" || kind=="double_click" || kind=="right_click") return true;
+    }
+    return false;
+}
 bool validScreenActions(const Actions &actions,QSize size) {
     if (size.isEmpty() || actions.isEmpty() || actions.size()>12) return false;
     const QRect bounds(QPoint{},size);
@@ -20,14 +27,22 @@ bool validScreenActions(const Actions &actions,QSize size) {
     return true;
 }
 std::optional<Action> parseScreenStep(QJsonObject step,QSize size,bool pixels,const QList<Node> &listed,const Screenshot &shot) {
+    const auto target=step.take("target");
+    const auto rawLabel=target.toString();
+    const auto label=rawLabel.simplified();
+    if (!target.isUndefined() && (label.isEmpty() || rawLabel.size()>96 || !validInputText(rawLabel))) return {};
+    const bool local=step.contains("screenshotId");
     // IDs refer to the current observation in both the full and magnified view;
     // their stored bounds are physical screen pixels, so no coordinate mode is
     // needed when clicking a listed control by id.
     if (step.contains("id")) {
+        if (local && (shot.serial<=0 || shot.source!=size || step.take("screenshotId").toString()!=shot.id())) return {};
         const int ref=step.value("id").toInt();
         if (pixels || ref<=0 || step.size()!=2) return {};
         for (const auto &n:listed) {
             if (n.reference!=ref || !n.clickable() || !QRect(QPoint{},size).contains(n.bounds)) continue;
+            if (!label.isEmpty() && label!=n.name.simplified()) return {};
+            if (shot.detail && !shot.bounds.contains(n.bounds.center())) return {};
             if (n.option() ? (step.value("action")!="choose" || n.checked!=false) : step.value("action")!="click") return {};
             Action a{Kind::Click,n.bounds.center()};
             a.targetLabel=n.name.simplified();
@@ -36,17 +51,17 @@ std::optional<Action> parseScreenStep(QJsonObject step,QSize size,bool pixels,co
         }
         return {};
     }
-    if (step.contains("screenshotId") || shot.detail) {
+    std::optional<Action> action;
+    if (local || shot.detail) {
         if (pixels || shot.source!=size) return {};
-        return shot.pixelAction(step);
+        action=shot.pixelAction(step);
+    } else {
+        action=parseAction(QJsonDocument(step).toJson(QJsonDocument::Compact),size,pixels);
+        if (action && action->pointer()) action->normalizedPoint=!pixels;
     }
-    const auto target=step.take("target");
-    auto action=parseAction(QJsonDocument(step).toJson(QJsonDocument::Compact),size,pixels);
-    if (action && action->pointer()) action->normalizedPoint=!pixels;
     if (!action || target.isUndefined()) return action;
-    const auto label=target.toString();
-    if (!action->clicks() || label.size()>96 || !validInputText(label) || label.simplified().isEmpty()) return {};
-    action->targetLabel=label.simplified();
+    if (!action->clicks()) return {};
+    action->targetLabel=label;
     return action;
 }
 Actions parseScreenActions(const QByteArray &content,QSize size,QSize imageSize,const QList<Node> &listed,const Screenshot &shot) {
@@ -86,7 +101,7 @@ bool canChain(const Action &previous,const Action &next) {
     return previous.kind==Kind::Press && previous.text=="ctrl+a" && next.kind==Kind::Type;
 }
 QString screenPreview(const Action &action) {
-    if (action.reference) return QStringLiteral("单击「%1」(%2, %3)").arg(action.targetLabel.left(48)).arg(action.point.x()).arg(action.point.y());
+    if (action.reference) return QStringLiteral("单击「%1」(%2, %3)").arg(action.targetLabel.isEmpty() ? QStringLiteral("输入框") : action.targetLabel.left(48)).arg(action.point.x()).arg(action.point.y());
     if (action.kind==Kind::Click) return QStringLiteral("单击主屏 (%1, %2)").arg(action.point.x()).arg(action.point.y());
     return action.preview();
 }

@@ -70,7 +70,9 @@ static bool adjacentButtons=false;
 static bool optionsPage=false;
 static std::atomic<int> checkedMask=0;
 static const QRect choices[]={{50,50,25,25},{50,110,25,25}};
+static bool editHint=false;
 Tree readTree(const Target &) {
+    if (editHint) return {{{0,"editor","edit","","","",{100,100,81,31},true,true}}};
     if (optionsPage) {
         Tree tree;
         for (int i=0;i<2;++i)

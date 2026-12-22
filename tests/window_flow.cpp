@@ -643,12 +643,31 @@ private slots:
         QCOMPARE(mouse,QPoint(40,40));
         QVERIFY(events.isEmpty());
         // A point near the edge but inside the intended button should use its real center.
-        respond(R"({"steps":[{"action":"click","target":"Jump","x":146,"y":145}]})",QStringLiteral("坐标落在目标控件之外").toUtf8());
+        respond(R"({"steps":[{"action":"click","screenshotId":"s2","target":"Jump","x":175,"y":116}]})",QStringLiteral("坐标落在目标控件之外").toUtf8());
         respond("verified",QStringLiteral("已提交").toUtf8());
         QTRY_VERIFY(!s.active());
         QCOMPARE(mouse,QPoint(140,115));
         QCOMPARE(events.size(),1);
         QCOMPARE(events.first().point,mouse);
+    }
+    void anonymousEditHint() {
+        using namespace hug::screen;
+        reset();
+        hug::editHint=true;
+        hug::selected=hug::first;
+        const auto clean=qScopeGuard([]{ hug::editHint=false; hug::screen::reset(); });
+        Preview preview;
+        Session s(&preview);
+        s.preferences()->choose(0);
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false,true,true));
+        s.ask("Focus the search field");
+        respond(QStringLiteral(R"json({"steps":[{"action":"click","screenshotId":"s1","target":"搜索 (215,68)"},{"action":"type","text":"stale"}]})json"),R"([101,"edit","",)");
+        respond(R"({"steps":[{"action":"type","text":"wrong field"}]})",QStringLiteral("点击缺少坐标").toUtf8());
+        respond(R"({"steps":[{"action":"click","id":301,"screenshotId":"s3"}]})",QStringLiteral("上次点击未执行").toUtf8());
+        respond("verified",QStringLiteral("已提交").toUtf8());
+        QTRY_VERIFY(!s.active());
+        QCOMPARE(events.size(),1);
+        QCOMPARE(events.first().point,QPoint(140,115));
     }
     void visualVeto() {
         using namespace hug::screen;
@@ -888,6 +907,53 @@ private slots:
         QCOMPARE(events[0].kind,hug::Kind::Scroll);
         QCOMPARE(events[1].point,hug::choices[1].center());
         QCOMPARE(hug::checkedMask.load(),2);
+    }
+    void interruptedModelResponse() {
+        using namespace hug::screen;
+        reset();
+        Preview preview;
+        Session s(&preview);
+        s.preferences()->choose(0);
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false,true,true));
+        s.ask("Check account settings");
+        respond(R"({"steps":[{"action":"press","text":"ctrl+f"}]})","Screenshot s1");
+        auto disconnectModel=[&](int serial){
+            QTRY_VERIFY(server.hasPendingConnections());
+            auto socket=server.nextPendingConnection();
+            QTRY_VERIFY(socket->peek(512*1024).contains("Screenshot s"));
+            auto matches=[&](int n){return socket->peek(512*1024).contains("Screenshot s"+QByteArray::number(n)+",");};
+            // Qt may reconnect internally before reporting a headerless disconnect.
+            for (int i=0;serial==3 && matches(2) && i<5;++i) {
+                socket->readAll();
+                socket->disconnectFromHost();
+                QTRY_VERIFY(server.hasPendingConnections());
+                socket=server.nextPendingConnection();
+                QTRY_VERIFY(socket->peek(512*1024).contains("Screenshot s"));
+            }
+            QVERIFY2(matches(serial),qPrintable(s.status()));
+            socket->readAll();
+            // First drop the connection before HTTP headers, then truncate a 200 body.
+            if (serial!=2) socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 400\r\n\r\n{\"done\":");
+            socket->disconnectFromHost();
+        };
+        disconnectModel(2);
+        disconnectModel(3);
+        disconnectModel(4);
+        QTRY_VERIFY(s.paused());
+        QVERIFY(s.status().contains(QStringLiteral("连接中断")));
+        QCOMPARE(events.size(),1);
+        s.resume();
+        respond("OK","Screenshot s5");
+        QTRY_VERIFY(!s.active());
+        QCOMPARE(events.size(),1);
+        s.ask("Check again");
+        disconnectModel(6);
+        QTRY_VERIFY(s.status().contains("1/2"));
+        s.cancel();
+        QTest::qWait(950);
+        QVERIFY(!server.hasPendingConnections() && !s.active());
+        QCOMPARE(events.size(),1);
+        reset();
     }
     void rateLimitRequiresResume() {
         using namespace hug::screen;

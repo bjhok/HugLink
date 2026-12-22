@@ -6,6 +6,7 @@
 
 namespace hug {
 using Actions=QList<Action>;
+bool containsClick(const QJsonArray &steps);
 std::optional<Action> parseScreenStep(QJsonObject step,QSize size,bool pixels=false,const QList<Node> &listed={},const Screenshot &shot={});
 Actions parseScreenActions(const QByteArray &content,QSize size,QSize imageSize = {},const QList<Node> &listed={},const Screenshot &shot={});
 bool validScreenActions(const Actions &actions,QSize size);

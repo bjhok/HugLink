@@ -304,12 +304,31 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
         if (task.ticket() != id || !valid()) return;
         if (display.active) stopFrames();
         const int status = result->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        log("hug.session")->info(QStringLiteral("模型响应: HTTP %1 · 网络错误 %2")
-            .arg(status).arg(result->error()==QNetworkReply::NoError ? QStringLiteral("无") : result->errorString()));
+        const auto error=result->error();
+        log("hug.session")->info(QStringLiteral("模型响应: HTTP %1 · 网络错误 %2 · Qt 错误码 %3")
+            .arg(status).arg(error==QNetworkReply::NoError ? QStringLiteral("无") : result->errorString()).arg(int(error)));
         if (canPause() && (status==402 || status==429))
             return pauseDisplay(QStringLiteral("模型额度不足或请求受限（HTTP %1），已暂停并保留任务。恢复后点「继续」。").arg(status));
-        if (result->error() != QNetworkReply::NoError || status != 200)
+        if (canPause() && (status==0 || (status==200 && error!=QNetworkReply::NoError))) {
+            const bool disconnected=error==QNetworkReply::RemoteHostClosedError ||
+                error==QNetworkReply::TemporaryNetworkFailureError || error==QNetworkReply::NetworkSessionFailedError;
+            // Discard all partial output. Only a new observation can request another decision.
+            if (autoInput && disconnected && !checkingPoint && display.networkRetries<2) {
+                const int attempt=++display.networkRetries;
+                log("hug.session")->warn(QStringLiteral("模型连接中断，重新观察主屏 %1/2").arg(attempt));
+                history+=QStringLiteral("模型连接中断，本次回复未执行。请检查最新画面，勿重放已提交的输入。\n");
+                show(QStringLiteral("模型连接中断，正在重新观察 · %1/2").arg(attempt));
+                QTimer::singleShot(750*attempt,this,[this,id]{
+                    if (task.thinking(id) && valid()) observeDisplay();
+                });
+                return;
+            }
+            if (checkingPoint) display.needsRefocus=true;
+            return pauseDisplay(QStringLiteral("模型连接中断，已保留任务。检查网络或服务后点「继续」重新观察。"));
+        }
+        if (error != QNetworkReply::NoError || status != 200)
             return finish(deepSeek() ? deepSeekError(status) : QStringLiteral("模型请求失败（HTTP %1），请检查服务、模型和凭据").arg(status));
+        display.networkRetries=0;
         if (display.active && (screen::focus()!=display.origin || screen::size()!=display.size)) {
             history+=QStringLiteral("显示器或前台窗口已变化，正在重新观察。\n");
             return observeDisplay();

@@ -359,7 +359,7 @@ void Session::captureDisplay() {
             opened=display.openedApp,locating=display.locating,prior=history,
             last=display.effectAction,before=display.effectControl,area=display.effectPatch,expected=display.effectFocus,
             agent=display.agent,shareHints=prefs.profile().firstFrame || prefs.profile().controlHints,
-            serial=display.observations+1,previousHash=display.frameHash,tracking=progress,
+            previousHash=display.frameHash,tracking=progress,
             number=++shotSerial,center=std::exchange(inspectCenter,std::nullopt)]() mutable -> Shot {
         const auto size=screen::size();
         if (size.isEmpty()) return {};
@@ -370,7 +370,7 @@ void Session::captureDisplay() {
         // Hints stay available in a magnified view too (filtered to the crop
         // and expressed in local image pixels), otherwise detail views leave
         // the model blind to option ids.
-        const auto hints=shareHints ? visibleControls(focus,size,listed,serial,
+        const auto hints=shareHints ? visibleControls(focus,size,listed,number,
             view.detail ? view.bounds : QRect{}, view.detail ? view.image : QSize{}) : QString{};
         if (screen::focus()!=focus) return {{},{},{},control,size,{}};
         const auto cursor=screen::cursor();
@@ -457,7 +457,9 @@ void Session::toolReply(const QByteArray &response) {
     switch (turn.type) {
     case DesktopTurn::Error: return finish(turn.text);
     case DesktopTurn::Answer: return finishObservation(turn.text);
-    case DesktopTurn::Retry: return retryDisplay(turn.text);
+    case DesktopTurn::Retry:
+        if (turn.rejectedClick) display.needsRefocus=true;
+        return retryDisplay(turn.text);
     case DesktopTurn::Wait: return waitDisplay();
     case DesktopTurn::Inspect: return lookAgain(turn.inspection);
     case DesktopTurn::Input: return submitBatch(turn.actions);
@@ -547,7 +549,10 @@ void Session::displayReply(const QByteArray &content) {
         return openDisplay(app->tool,app->name);
     }
     if (display.openedApp.isEmpty()) display.waits=0;
-    submitBatch(parseScreenActions(content,display.size,display.imageSize,display.listed,shotView));
+    auto actions=parseScreenActions(content,display.size,display.imageSize,display.listed,shotView);
+    if (actions.isEmpty() && containsClick(obj.contains("actions") ? obj.value("actions").toArray() : QJsonArray{obj}))
+        display.needsRefocus=true;
+    submitBatch(std::move(actions));
 }
 
 void Session::submitBatch(Actions actions) {
@@ -628,6 +633,7 @@ void Session::resume() {
     syncInput();
     display.quietUntil=budget.elapsed()+qMax(quiet,display.quietMs);
     display.resuming=true;
+    display.networkRetries=0;
     display.pausedMs+=budget.elapsed()-display.pauseStart;
     display.waits=0;
     guard.start();
@@ -637,8 +643,15 @@ void Session::resume() {
 
 void Session::waitForResume(int attempts) {
     if (!valid()) return;
-    if (!attempts) return pauseDisplay(QStringLiteral("未能确认目标窗口，请切回目标应用并松开按键，再点「继续」。"));
-    if (budget.elapsed()<display.quietUntil || capturing || screen::held() || (bar && GetForegroundWindow()==bar) || !screen::focus()) {
+    const bool inputActive=budget.elapsed()<display.quietUntil || screen::held();
+    const bool barActive=bar && GetForegroundWindow()==bar;
+    if (inputActive || capturing || barActive || !screen::focus()) {
+        if (!attempts) {
+            if (inputActive) return pauseDisplay(QStringLiteral("仍检测到输入，请松开按键并停止移动鼠标，再点「继续」。"));
+            if (capturing) return pauseDisplay(QStringLiteral("上次画面检查尚未结束，请稍后点「继续」。"));
+            return pauseDisplay(barActive ? QStringLiteral("对话条仍在前台，请先点目标窗口，再点「继续」。")
+                                          : QStringLiteral("未能确认目标窗口，请切回目标应用并松开按键，再点「继续」。"));
+        }
         QTimer::singleShot(60,this,[this,attempts,id=task.ticket()] {
             if (task.ticket()==id) waitForResume(attempts-1);
         });
@@ -650,7 +663,9 @@ void Session::waitForResume(int attempts) {
 
 void Session::retryDisplay(const QString &reason) {
     if (!valid()) return;
-    const auto key=reason.simplified();
+    auto key=reason.simplified();
+    // The current image number changes on every retry of the same invalid command.
+    if (shotView.serial>0) key.replace(shotView.id(),QStringLiteral("s#"));
     if (key==failureReason) ++failureStreak;
     else { failureReason=key; failureStreak=1; }
     if (autoInput && failureStreak>=6) {
@@ -706,7 +721,7 @@ void Session::advanceDisplay() {
     }
     display.expectedControl.clear();
     display.expectedBounds={};
-    if (proposed.clicks() && !proposed.targetLabel.isEmpty()) {
+    if (proposed.clicks() && (proposed.reference || !proposed.targetLabel.isEmpty())) {
         // Never snap to the nearest button. Only center an unambiguous match
         // already under the proposed point in this frame's filtered hints.
         const Node *match=nullptr;
@@ -824,7 +839,7 @@ void Session::targetChecked(quint64 id,const Control &control,std::optional<QPoi
         // Electron/Chromium). The same visual target can therefore have a
         // different runtime id; accept it only when the actual peer's bounds
         // are inside the hinted control's rectangle at the same point.
-        refined=!exact && sameWindow && !baseline.screenBounds.isEmpty() &&
+        refined=!exact && !proposed.targetLabel.isEmpty() && sameWindow && !baseline.screenBounds.isEmpty() &&
                 !display.expectedBounds.isEmpty() &&
                 display.expectedBounds.contains(baseline.screenBounds) &&
                 display.expectedBounds.contains(proposed.point) &&
@@ -863,7 +878,7 @@ void Session::targetChecked(quint64 id,const Control &control,std::optional<QPoi
                 .arg(baseline.screenBounds.width()).arg(baseline.screenBounds.height()));
     }
     if (!refined && !proposed.targetLabel.isEmpty() && baseline.label.simplified()!=proposed.targetLabel)
-        return retryDisplay(QStringLiteral("坐标处的控件名称与目标不符，未点击。请核对最新截图和控件中心，不要在附近试点。"));
+        return retryDisplay(QStringLiteral("坐标处的控件名称与目标不符，未点击。请用最新控件 id。纯视觉定位时仅提供坐标，不要把描述写进 target，不要在附近试点。"));
     if (proposed.reference) {
         const auto it=std::find_if(display.listed.cbegin(),display.listed.cend(),
             [this](const Node &n){return n.reference==proposed.reference;});

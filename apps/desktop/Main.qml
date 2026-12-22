@@ -183,8 +183,8 @@ ApplicationWindow {
                 }
                 ActionButton {
                     id: stop; objectName: "stop"; visible: session.active
-                    text: session.stopHotkey ? "停止 F8" : "停止"
-                    hint: session.stopHotkey ? "按 F8 可全局停止" : "停止当前任务"
+                    text: session.stopHotkey ? "停止 " + session.stopHotkey : "停止"
+                    hint: session.stopHotkey ? "按 " + session.stopHotkey + " 可全局停止" : "停止当前任务"
                     tint: "#bf3949"; onClicked: session.cancel()
                     background: Rectangle { radius: 11; color: stop.hovered ? "#ffdce1" : "#fff0f2" }
                 }

@@ -176,6 +176,43 @@ private slots:
         QVERIFY(!detail.inspection(QJsonObject{{"action","inspect"},{"screenshotId","s7"},{"x",0},{"y",0}}));
         QVERIFY(!detail.inspection(QJsonObject{{"action","inspect"},{"x",0},{"y",0},{"text","extra"}}));
     }
+    void labeledScreenshotClicks() {
+        const QSize size{2560,1440};
+        const auto full=Screenshot::view(20,size,1600);
+        const auto detail=Screenshot::view(21,size,1600,QPoint(800,600));
+        QJsonObject click{{"action","click"},{"x",229},{"y",71},{"target","搜索"},{"screenshotId","s20"}};
+        auto action=parseScreenStep(click,size,false,{},full);
+        QVERIFY(action && !action->normalizedPoint);
+        QCOMPARE(action->point,QPoint(366,114));
+        QCOMPARE(action->targetLabel,QStringLiteral("搜索"));
+        QVERIFY(!parseScreenStep(click,size,false,{},detail));
+        click["screenshotId"]="s21";
+        action=parseScreenStep(click,size,false,{},detail);
+        QVERIFY(action && !action->normalizedPoint);
+        QCOMPARE(action->point,detail.localToSource({229,71}));
+        QCOMPARE(action->targetLabel,QStringLiteral("搜索"));
+        click["action"]="move";
+        QVERIFY(!parseScreenStep(click,size,false,{},detail));
+        click["action"]="click";
+        click["target"]=" ";
+        QVERIFY(!parseScreenStep(click,size,false,{},detail));
+        Tree tree;
+        tree.nodes<<Node{0,"runtime","button","Back","","",{700,500,90,30},true,true};
+        QList<Node> listed;
+        tree.screenHints({},size,[](QPoint){return true;},&listed,21,detail.bounds,detail.image);
+        QJsonObject byId{{"action","click"},{"id",2101},{"screenshotId","s21"},{"target","Back"}};
+        action=parseScreenStep(byId,size,false,listed,detail);
+        QVERIFY(action && action->reference==2101);
+        QCOMPARE(action->point,listed.first().bounds.center());
+        byId["target"]="Other";
+        QVERIFY(!parseScreenStep(byId,size,false,listed,detail));
+        byId.remove("target");
+        byId["screenshotId"]="s20";
+        QVERIFY(!parseScreenStep(byId,size,false,listed,detail));
+        byId["screenshotId"]="s21";
+        byId["x"]=1;
+        QVERIFY(!parseScreenStep(byId,size,false,listed,detail));
+    }
     void desktopProtocol() {
         DesktopAgent agent("帮我打开记事本",{});
         const auto deep=Provider::deepSeek();

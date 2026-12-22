@@ -22,6 +22,7 @@ struct DesktopTurn {
     QList<ScreenMark> marks;
     QRect crop;
     QPoint inspection;
+    bool rejectedClick=false;
 };
 
 class DesktopAgent {

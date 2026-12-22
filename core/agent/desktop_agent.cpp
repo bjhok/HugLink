@@ -27,7 +27,7 @@ const Array &tools() {
     static const Array definitions{
         function("desktop", "Perform ordered Windows actions. For a listed control prefer click with id alone; for an unchecked option use choose with id alone. IDs expire on every observation and work in both the full and magnified view. For other pointer actions use x,y, toX,toY also for drag. "
                  "Coordinates: without screenshotId x,y are normalized 0..1000 per axis. With screenshotId use pixels of the current JPEG as stated in the observation (0..width-1, 0..height-1). inspect alone with x,y (normalized, or with screenshotId local pixels) requests a fresh magnified detail centered there; inspect also works inside a magnified view. scroll dy is wheel ticks, positive down. "
-                 "For a coordinate click on a listed control copy its center x,y and exact label into target. Omit target for visual-only clicks. Click moves automatically. Do not precede it with move. "
+                 "For a listed edit field use click with id alone. For a visual click supply separate integer x and y fields, omit target. Optional target must be the exact listed label, never a description or coordinates. Full-view hint coordinates are normalized: omit screenshotId when copying them. Click moves automatically. Do not precede it with move. "
                  "press text is a shortcut like primary+f, tab, enter. type text is printable, single-line. "
                  "To open or switch to an app use open with text copied in the ORIGINAL language and spelling from the current user request. Never translate, abbreviate or add a product suffix. It restores a running window first, otherwise uses Windows Search. "
                  "To point things out without clicking, send a separate batch of label (x,y,text), box or line (x,y,w,h, optional text). "
@@ -43,18 +43,22 @@ const Array &tools() {
     return definitions;
 }
 DesktopTurn parseSteps(Object plan,const QString &goal,QSize size,const QList<Node> &listed,const Screenshot &shot) {
-    const auto bad=[&](const QString &detail){
-        return DesktopTurn{DesktopTurn::Retry,QStringLiteral("整批未执行：")+detail};
-    };
     auto steps=plan.value("steps").toArray();
+    const auto bad=[&](const QString &detail){
+        DesktopTurn rejected{DesktopTurn::Retry,QStringLiteral("整批未执行：")+detail};
+        rejected.rejectedClick=containsClick(steps);
+        return rejected;
+    };
     if (plan.size()!=1 || steps.isEmpty()) return bad(QStringLiteral("plan 必须且只能包含非空的 steps 数组。"));
     if (size.isEmpty()) return bad(QStringLiteral("当前没有可用的屏幕尺寸，请等待下一帧。"));
     const auto stepError=[&](const QJsonObject &step){
+        if (step.contains("screenshotId") && step.value("screenshotId").toString()!=shot.id())
+            return QStringLiteral("screenshotId 无效：当前图片编号是 %1，只能使用 %1。").arg(shot.id());
         if (step.contains("id"))
-            return QStringLiteral("控件 id 不属于当前图片 %1 的控件提示，请只使用最新图片提示中的 id。").arg(shot.id());
+            return QStringLiteral("控件编号或参数不匹配。仅使用最新提示中的 id，普通控件用 click，未选中的选项用 choose，只传 action 和 id。");
+        if (step.value("action")=="click" && (!step.contains("x") || !step.contains("y")))
+            return QStringLiteral("点击缺少坐标。请单独提供整数 x 和 y，不能将坐标写入 target。也可只传 action 和当前控件 id。");
         if (shot.detail || step.contains("screenshotId")) {
-            if (step.value("screenshotId").toString()!=shot.id())
-                return QStringLiteral("screenshotId 无效：当前图片编号是 %1，只能使用 %1。").arg(shot.id());
             return QStringLiteral("在当前图片 %1 内动作或参数不合法：带 screenshotId 时 x,y 是当前 JPEG 的像素坐标（x 0..%2，y 0..%3），且只能提交合法动作。")
                 .arg(shot.id()).arg(qMax(0,shot.image.width()-1)).arg(qMax(0,shot.image.height()-1));
         }

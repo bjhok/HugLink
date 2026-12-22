@@ -41,7 +41,7 @@ class Session final : public QObject {
     Q_PROPERTY(QString status READ status NOTIFY changed)
     Q_PROPERTY(bool active READ active NOTIFY changed)
     Q_PROPERTY(bool canPause READ canPause NOTIFY changed)
-    Q_PROPERTY(bool stopHotkey READ stopHotkey NOTIFY changed)
+    Q_PROPERTY(QString stopHotkey READ stopHotkey NOTIFY changed)
     Q_PROPERTY(QString screenStatus READ screenStatus NOTIFY changed)
     Q_PROPERTY(bool paused READ paused NOTIFY changed)
     Q_PROPERTY(bool awaitingApproval READ awaitingApproval NOTIFY changed)
@@ -69,7 +69,7 @@ public:
     Q_INVOKABLE void resume();
     Q_INVOKABLE void pause();
     bool canPause() const { return display.watching && !paused() && !officeMode; }
-    bool stopHotkey() const { return emergencyKey; }
+    QString stopHotkey() const { return emergencyKey; }
     QString screenStatus() const;
     bool paused() const { return task.phase()==hug::Task::Paused; }
     bool awaitingApproval() const { return active() && needsApproval; }
@@ -95,7 +95,7 @@ private:
         QSize size;
         QSize imageSize;
         hug::FrameGate gate;
-        int observations=0, staleTurns=0;
+        int observations=0, staleTurns=0, networkRetries=0;
         bool stale=false, needsRefocus=false;
         QPoint cursor;
         hug::PointerMotion motion;
@@ -218,7 +218,7 @@ private:
     void finish(const QString &text);
     bool valid();
     std::shared_ptr<InputGuard> inputGuard;
-    bool emergencyKey=false;
+    QString emergencyKey;
     bool installInputGuard();
     void syncInput();
     bool externalInput();

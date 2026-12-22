@@ -8,24 +8,35 @@
 class InputGuard final : public QAbstractNativeEventFilter {
 public:
     InputGuard(Session &owner, HWND handle) : session(owner), window(handle) {
-        registered=window && RegisterHotKey(window,stopId,MOD_NOREPEAT,VK_F8);
+        if (window) {
+            for (const auto key : {VK_F8,VK_F9}) {
+                if (RegisterHotKey(window,stopId,MOD_NOREPEAT,key)) {
+                    registered=key==VK_F8 ? QStringLiteral("F8") : QStringLiteral("F9");
+                    break;
+                }
+                const auto error=GetLastError();
+                hug::log("hug.session")->warn(QStringLiteral("F%1 全局停止键注册失败 · Windows 错误码 %2")
+                    .arg(key-VK_F1+1).arg(error));
+                if (error!=ERROR_HOTKEY_ALREADY_REGISTERED) break;
+            }
+        }
         QCoreApplication::instance()->installNativeEventFilter(this);
         sync();
     }
     ~InputGuard() override {
-        if (registered) UnregisterHotKey(window,stopId);
+        if (!registered.isEmpty()) UnregisterHotKey(window,stopId);
         if (auto app=QCoreApplication::instance()) app->removeNativeEventFilter(this);
     }
     bool nativeEventFilter(const QByteArray &,void *message,qintptr *result) override {
         const auto msg=static_cast<MSG *>(message);
         if (!window || msg->hwnd!=window) return false;
-        if (msg->message==WM_HOTKEY && registered && msg->wParam==stopId) {
+        if (msg->message==WM_HOTKEY && !registered.isEmpty() && msg->wParam==stopId) {
             // cancel() also removes this filter. Defer it until dispatch returns.
             QMetaObject::invokeMethod(&session,&Session::cancel,Qt::QueuedConnection);
             *result=0;
             return true;
         }
-        if (msg->message==WM_MOUSEACTIVATE && session.controlling() && !session.paused()) {
+        if (msg->message==WM_MOUSEACTIVATE && session.controlling()) {
             *result=MA_NOACTIVATE; // deliver the click without stealing the target's focus
             return true;
         }
@@ -51,7 +62,7 @@ public:
     }
     std::optional<QPoint> position;
     bool moved=false,buttonDown=false;
-    bool registered=false;
+    QString registered;
 private:
     static constexpr int stopId=0x4821;
     Session &session;
@@ -62,13 +73,13 @@ private:
 bool Session::installInputGuard() {
     inputGuard=std::make_shared<InputGuard>(*this,bar);
     emergencyKey=inputGuard->registered;
-    hug::log("hug.session")->info(emergencyKey ? QStringLiteral("F8 全局停止键注册成功")
-                                               : QStringLiteral("F8 全局停止键注册失败（可能被其他程序占用），仅支持界面停止"));
+    hug::log("hug.session")->info(emergencyKey.isEmpty() ? QStringLiteral("未注册全局停止键，仅支持界面停止")
+                                                        : QStringLiteral("%1 全局停止键注册成功").arg(emergencyKey));
     return true;
 }
 void Session::removeInputGuard() {
     inputGuard.reset();
-    emergencyKey=false;
+    emergencyKey.clear();
 }
 void Session::syncInput() {
     if (inputGuard) inputGuard->sync();
