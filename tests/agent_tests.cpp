@@ -166,6 +166,15 @@ private slots:
         QVERIFY(!detail.pixelAction(click));
         QVERIFY(parseScreenActions(R"({"action":"click","x":1,"y":1})",size,detail.image,{},detail).isEmpty());
         QVERIFY(parseScreenActions(R"({"action":"click","screenshotId":"s7","x":1,"y":1})",size,detail.image,{},detail).isEmpty());
+        // inspect works in both views: local pixels or normalized within the crop.
+        auto topLeft=detail.inspection(QJsonObject{{"action","inspect"},{"screenshotId","s8"},{"x",0},{"y",0}});
+        QVERIFY(topLeft && *topLeft==detail.bounds.topLeft());
+        auto middle=detail.inspection(QJsonObject{{"action","inspect"},{"screenshotId","s8"},{"x",640},{"y",400}});
+        QVERIFY(middle && middle->x()==detail.bounds.left()+320 && middle->y()==detail.bounds.top()+200);
+        auto normalized=detail.inspection(QJsonObject{{"action","inspect"},{"x",500},{"y",500}});
+        QVERIFY(normalized && detail.bounds.contains(*normalized));
+        QVERIFY(!detail.inspection(QJsonObject{{"action","inspect"},{"screenshotId","s7"},{"x",0},{"y",0}}));
+        QVERIFY(!detail.inspection(QJsonObject{{"action","inspect"},{"x",0},{"y",0},{"text","extra"}}));
     }
     void desktopProtocol() {
         DesktopAgent agent("帮我打开记事本",{});
@@ -226,6 +235,23 @@ private slots:
         const auto keyboard=agent.receive(deep.api,key,size);
         QCOMPARE(keyboard.type,DesktopTurn::Input);
         QCOMPARE(keyboard.actions.first().text,"ctrl+f");
+        QVERIFY(agent.complete("typed"));
+        // Detail view: inspect is allowed, missing screenshotId gets a specific reason.
+        const auto detail=Screenshot::view(5,size,1600,QPoint(600,400));
+        const auto detailInspect=invoke(R"({"steps":[{"action":"inspect","screenshotId":"s5","x":640,"y":400}]})","detailInspect");
+        const auto inspected=agent.receive(deep.api,detailInspect,size,{},detail);
+        QCOMPARE(inspected.type,DesktopTurn::Inspect);
+        QVERIFY(detail.bounds.contains(inspected.inspection));
+        QVERIFY(agent.complete("inspected"));
+        const auto detailMissing=invoke(R"({"steps":[{"action":"click","x":10,"y":10}]})","detailMissing");
+        const auto refusedDetail=agent.receive(deep.api,detailMissing,size,{},detail);
+        QCOMPARE(refusedDetail.type,DesktopTurn::Retry);
+        QVERIFY(refusedDetail.text.contains(QStringLiteral("局部放大图")) && refusedDetail.text.contains("s5"));
+        QVERIFY(agent.complete("refused"));
+        const auto wrongId=invoke(R"({"steps":[{"action":"click","screenshotId":"s9","x":10,"y":10}]})","wrongId");
+        const auto refusedId=agent.receive(deep.api,wrongId,size,{},detail);
+        QCOMPARE(refusedId.type,DesktopTurn::Retry);
+        QVERIFY(refusedId.text.contains(QStringLiteral("screenshotId 无效")));
     }
     void fragmentedToolCall() {
         CompletionStream stream;

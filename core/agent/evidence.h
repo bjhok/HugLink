@@ -51,6 +51,16 @@ struct Control {
         return same(other) && label == other.label && focused == other.focused && value == other.value &&
                toggle == other.toggle && selected == other.selected;
     }
+    // Whether both samples still refer to the same focus target. A document's
+    // TextPattern value is the whole page text and changes with timers, lazy
+    // loading or scrolling even though keyboard focus never moved. Edit fields
+    // keep the value comparison so external edits still invalidate a pending
+    // action, but container roles only need the same peer identity.
+    bool sameFocus(const Control &other) const {
+        if (!same(other)) return false;
+        if (role == "edit") return value == other.value;
+        return true;
+    }
 };
 
 enum class Evidence { Unknown, Inserted, Focused, Toggled, Selected, ViewChanged };

@@ -20,7 +20,8 @@ struct Tree {
     bool truncated = false;
     QList<int> search(const QString &query) const;
     QString screenHints(QPoint origin,QSize screen,const std::function<bool(QPoint)> &visible,
-                        QList<Node> *listed=nullptr,int frame=0) const;
+                        QList<Node> *listed=nullptr,int frame=0,
+                        const QRect &region={},QSize localImage={}) const;
     QString summary(const QString &query = {},int serial=0,QList<int> *shown=nullptr) const;
     const Node *at(int id) const { return id > 0 && id <= nodes.size() ? &nodes.at(id-1) : nullptr; }
 };

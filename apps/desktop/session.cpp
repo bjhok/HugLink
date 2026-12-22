@@ -73,6 +73,8 @@ void Session::finish(const QString &text) {
     inspectCenter.reset();
     shownNodes.clear();
     lookRequests=0;
+    failureReason.clear();
+    failureStreak=0;
     windowEffect.reset();
     windowEvidence=Evidence::Unknown;
     previous.reset();
@@ -224,7 +226,7 @@ void Session::observe(std::optional<Control> expected) {
             tracking=progress,last=windowEffect,evidence=windowEvidence,serial=++shotSerial,
             center=std::exchange(inspectCenter,std::nullopt)]() mutable -> Observation {
         auto focus = inspect(window);
-        if (focus.blocked || (expected && !expected->stable(focus))) {
+        if (focus.blocked || (expected && !expected->sameFocus(focus))) {
             focus.blocked = true;
             return {{}, {}, focus};
         }
@@ -237,7 +239,7 @@ void Session::observe(std::optional<Control> expected) {
         QByteArray jpeg;
         QBuffer buffer(&jpeg);
         if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "JPEG", 85)) return {};
-        if ((expected || !focus.id.isEmpty()) && !focus.stable(inspect(window))) {
+        if ((expected || !focus.id.isEmpty()) && !focus.sameFocus(inspect(window))) {
             focus.blocked = true;
             return {{}, {}, focus};
         }

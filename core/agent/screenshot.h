@@ -41,22 +41,37 @@ struct Screenshot {
         return info+QStringLiteral("Prefer current control IDs. Otherwise omit screenshotId and use normalized 0..1000 independently on each axis, center (500,500). Never mix JPEG and physical coordinates. Only for exact JPEG pixels supply screenshotId=\"%1\" with x 0..%2, y 0..%3. For small targets request inspect alone with normalized x,y. Execute only ONE action and verify the next image. ")
             .arg(id()).arg(image.width()-1).arg(image.height()-1);
     }
+    QPoint localToSource(QPoint point) const {
+        return bounds.topLeft()+QPoint(
+            qRound(double(point.x())*(bounds.width()-1)/qMax(1,image.width()-1)),
+            qRound(double(point.y())*(bounds.height()-1)/qMax(1,image.height()-1)));
+    }
+    // inspect maps to a full-screen point that starts the next magnified view.
+    // It works in both the full view and a magnified view: with screenshotId
+    // the coordinates are pixels of the current JPEG, without it they are
+    // normalized (0..1000) within the current view.
     std::optional<QPoint> inspection(QJsonObject step) const {
-        if (serial<=0 || detail || step.value("action")!="inspect" || step.size()!=3) return {};
+        if (serial<=0 || image.isEmpty() || source.isEmpty() || step.value("action")!="inspect") return {};
+        const bool local=step.contains("screenshotId");
+        if (local && step.value("screenshotId").toString()!=id()) return {};
+        if (step.size()!=(local?4:3)) return {};
+        if (local) step.remove("screenshotId");
         step["action"]="move";
-        auto a=parseAction(QJsonDocument(step).toJson(QJsonDocument::Compact),source);
-        if (!a) return {};
-        return a->point;
+        if (local) {
+            auto a=parseAction(QJsonDocument(step).toJson(QJsonDocument::Compact),image,true);
+            if (!a || !a->pointer()) return {};
+            return localToSource(a->point);
+        }
+        const QSize reference=detail ? bounds.size() : source;
+        auto a=parseAction(QJsonDocument(step).toJson(QJsonDocument::Compact),reference,false);
+        if (!a || !a->pointer()) return {};
+        return detail ? bounds.topLeft()+a->point : a->point;
     }
     std::optional<Action> pixelAction(QJsonObject step) const {
         if (serial<=0 || image.isEmpty() || step.take("screenshotId").toString()!=id()) return {};
         auto a=parseAction(QJsonDocument(step).toJson(QJsonDocument::Compact),image,true);
         if (!a || !a->pointer()) return {};
-        auto map=[&](QPoint p) {
-            return bounds.topLeft()+QPoint(
-                qRound(double(p.x())*(bounds.width()-1)/qMax(1,image.width()-1)),
-                qRound(double(p.y())*(bounds.height()-1)/qMax(1,image.height()-1)));
-        };
+        auto map=[&](QPoint p) { return localToSource(p); };
         a->point=map(a->point);
         if (a->kind==Kind::Drag) {
             a->end=map(a->end);

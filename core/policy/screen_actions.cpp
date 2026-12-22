@@ -20,10 +20,9 @@ bool validScreenActions(const Actions &actions,QSize size) {
     return true;
 }
 std::optional<Action> parseScreenStep(QJsonObject step,QSize size,bool pixels,const QList<Node> &listed,const Screenshot &shot) {
-    if (step.contains("screenshotId") || shot.detail) {
-        if (pixels || shot.source!=size) return {};
-        return shot.pixelAction(step);
-    }
+    // IDs refer to the current observation in both the full and magnified view;
+    // their stored bounds are physical screen pixels, so no coordinate mode is
+    // needed when clicking a listed control by id.
     if (step.contains("id")) {
         const int ref=step.value("id").toInt();
         if (pixels || ref<=0 || step.size()!=2) return {};
@@ -36,6 +35,10 @@ std::optional<Action> parseScreenStep(QJsonObject step,QSize size,bool pixels,co
             return a;
         }
         return {};
+    }
+    if (step.contains("screenshotId") || shot.detail) {
+        if (pixels || shot.source!=size) return {};
+        return shot.pixelAction(step);
     }
     const auto target=step.take("target");
     auto action=parseAction(QJsonDocument(step).toJson(QJsonDocument::Compact),size,pixels);

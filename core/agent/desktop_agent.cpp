@@ -18,12 +18,15 @@ Object function(const QString &name,const QString &description,const Object &pro
 }
 const Array &tools() {
     static const Object coord{{"type","integer"},{"minimum",0},{"maximum",1000}};
-    static const Object point{{"type","integer"},{"minimum",0},{"maximum",1599}};
+    // No shared maximum: normalized coordinates are 0..1000, while pixel
+    // coordinates with screenshotId follow the current JPEG size (up to 1599
+    // for the wide screenshot). The parser validates the actual mode.
+    static const Object point{{"type","integer"},{"minimum",0}};
     static const Object text{{"type","string"}};
     static const Object row{{"type","array"},{"items",Object{{"type",Array{"string","number"}}}}};
     static const Array definitions{
-        function("desktop", "Perform ordered Windows actions. For a listed button or link prefer click with id alone. For an unchecked option use choose with id alone. IDs expire on every observation. For other pointer actions use x,y, toX,toY also for drag. "
-                 "Default coordinates are normalized to 0..1000 per axis. With screenshotId use pixels of the current JPEG. inspect alone with normalized x,y requests a fresh magnified detail when available. scroll dy is wheel ticks, positive down. "
+        function("desktop", "Perform ordered Windows actions. For a listed control prefer click with id alone; for an unchecked option use choose with id alone. IDs expire on every observation and work in both the full and magnified view. For other pointer actions use x,y, toX,toY also for drag. "
+                 "Coordinates: without screenshotId x,y are normalized 0..1000 per axis. With screenshotId use pixels of the current JPEG as stated in the observation (0..width-1, 0..height-1). inspect alone with x,y (normalized, or with screenshotId local pixels) requests a fresh magnified detail centered there; inspect also works inside a magnified view. scroll dy is wheel ticks, positive down. "
                  "For a coordinate click on a listed control copy its center x,y and exact label into target. Omit target for visual-only clicks. Click moves automatically. Do not precede it with move. "
                  "press text is a shortcut like primary+f, tab, enter. type text is printable, single-line. "
                  "To open or switch to an app use open with text copied in the ORIGINAL language and spelling from the current user request. Never translate, abbreviate or add a product suffix. It restores a running window first, otherwise uses Windows Search. "
@@ -40,46 +43,76 @@ const Array &tools() {
     return definitions;
 }
 DesktopTurn parseSteps(Object plan,const QString &goal,QSize size,const QList<Node> &listed,const Screenshot &shot) {
-    DesktopTurn bad{DesktopTurn::Retry,QStringLiteral("整批未执行：请检查 steps 的动作、必填参数及范围。")};
+    const auto bad=[&](const QString &detail){
+        return DesktopTurn{DesktopTurn::Retry,QStringLiteral("整批未执行：")+detail};
+    };
     auto steps=plan.value("steps").toArray();
-    if (plan.size()!=1 || steps.isEmpty()) return bad;
+    if (plan.size()!=1 || steps.isEmpty()) return bad(QStringLiteral("plan 必须且只能包含非空的 steps 数组。"));
+    if (size.isEmpty()) return bad(QStringLiteral("当前没有可用的屏幕尺寸，请等待下一帧。"));
+    const auto stepError=[&](const QJsonObject &step){
+        if (step.contains("id"))
+            return QStringLiteral("控件 id 不属于当前图片 %1 的控件提示，请只使用最新图片提示中的 id。").arg(shot.id());
+        if (shot.detail || step.contains("screenshotId")) {
+            if (step.value("screenshotId").toString()!=shot.id())
+                return QStringLiteral("screenshotId 无效：当前图片编号是 %1，只能使用 %1。").arg(shot.id());
+            return QStringLiteral("在当前图片 %1 内动作或参数不合法：带 screenshotId 时 x,y 是当前 JPEG 的像素坐标（x 0..%2，y 0..%3），且只能提交合法动作。")
+                .arg(shot.id()).arg(qMax(0,shot.image.width()-1)).arg(qMax(0,shot.image.height()-1));
+        }
+        return QStringLiteral("动作或必填参数不合法（action=%1）：未用 screenshotId 时 x,y 为 0..1000 归一化坐标；带 screenshotId 时用当前 JPEG 内像素坐标，且字段必须符合工具说明。")
+            .arg(step.value("action").toString().left(32));
+    };
     DesktopTurn turn;
-    const auto first=steps.first().toObject().value("action").toString();
+    const auto firstStep=steps.first().toObject();
+    const auto first=firstStep.value("action").toString();
     if (first=="inspect") {
-        const auto center=shot.inspection(steps.first().toObject());
-        if (steps.size()!=1 || !center || shot.source!=size) return bad;
+        const auto center=shot.inspection(firstStep);
+        if (steps.size()!=1 || !center || shot.source!=size)
+            return bad(shot.serial<=0 || shot.source!=size
+                ? QStringLiteral("当前没有可用的全屏截图，无法 inspect，请等待下一帧。")
+                : QStringLiteral("inspect 必须单独一步，坐标要在当前图片 %1 内（带 screenshotId 用图内像素，不带时用归一化 0..1000）。").arg(shot.id()));
         turn.type=DesktopTurn::Inspect;
         turn.inspection=*center;
         return turn;
     }
-    if (shot.detail && (steps.size()!=1 || (first!="wait" && !steps.first().toObject().contains("screenshotId")))) return bad;
+    if (shot.detail) {
+        const bool byId=firstStep.contains("id") && !firstStep.contains("screenshotId");
+        const bool local=firstStep.contains("screenshotId");
+        if (steps.size()!=1 || (first!="wait" && !local && !byId))
+            return bad(QStringLiteral("当前是局部放大图 %1：一次只能提交一个动作；除 wait、inspect、按提示 id 的单击/选择外，必须带 screenshotId=\"%1\" 和放大图内像素坐标（x 0..%2，y 0..%3）。")
+                .arg(shot.id()).arg(qMax(0,shot.image.width()-1)).arg(qMax(0,shot.image.height()-1)));
+    }
     if (first=="label" || first=="line" || first=="box" || first=="copy_region") {
         turn.type=DesktopTurn::Mark;
         for (const auto &item:steps) {
             auto step=item.toObject();
             const auto kind=step.take("action").toString();
             const int x=step.take("x").toInt(-1),y=step.take("y").toInt(-1);
-            if (x<0 || x>1000 || y<0 || y>1000) return bad;
+            if (x<0 || x>1000 || y<0 || y>1000)
+                return bad(QStringLiteral("%1 的 x,y 必须是 0..1000 归一化坐标（这些字段不接受 screenshotId）。").arg(kind));
             QString label;
             if (step.contains("text")) {
                 label=step.take("text").toString();
-                if (label.size()>96 || label.trimmed().isEmpty() || !validInputText(label)) return bad;
+                if (label.size()>96 || label.trimmed().isEmpty() || !validInputText(label))
+                    return bad(QStringLiteral("%1 的 text 不合法或超过 96 字。").arg(kind));
             }
             int w=0,h=0;
             if (kind=="label") {
-                if (label.isEmpty()) return bad;
+                if (label.isEmpty()) return bad(QStringLiteral("label 需要 text。"));
             } else {
-                if (kind!="box" && kind!="line" && kind!="copy_region") return bad;
+                if (kind!="box" && kind!="line" && kind!="copy_region") return bad(stepError(item.toObject()));
                 w=step.take("w").toInt(-1); h=step.take("h").toInt(-1);
-                if (w<=0 || h<=0 || w>1000-x || h>1000-y) return bad;
+                if (w<=0 || h<=0 || w>1000-x || h>1000-y)
+                    return bad(QStringLiteral("%1 需要 w,h 且 x+w、y+h 不超过 1000。").arg(kind));
             }
-            if (!step.isEmpty()) return bad;
+            if (!step.isEmpty())
+                return bad(QStringLiteral("%1 含有多余或不支持的字段: %2").arg(kind, QStringList(step.keys()).join(',')));
             if (kind=="copy_region") {
-                if (steps.size()!=1 || !label.isEmpty() || size.isEmpty()) return bad;
+                if (steps.size()!=1 || !label.isEmpty() || size.isEmpty())
+                    return bad(QStringLiteral("copy_region 必须是唯一一步且不能带 text。"));
                 turn.type=DesktopTurn::Copy;
                 const int left=qRound(x*size.width()/1000.), top=qRound(y*size.height()/1000.);
                 turn.crop=QRect(left,top,qRound((x+w)*size.width()/1000.)-left,qRound((y+h)*size.height()/1000.)-top);
-                if (turn.crop.isEmpty()) return bad;
+                if (turn.crop.isEmpty()) return bad(QStringLiteral("copy_region 区域为空。"));
             } else turn.marks.append(ScreenMark{kind,{x,y,w,h},label});
         }
         return turn;
@@ -107,10 +140,13 @@ DesktopTurn parseSteps(Object plan,const QString &goal,QSize size,const QList<No
             if (chord.startsWith("primary+",Qt::CaseInsensitive)) step["text"]="ctrl+"+chord.mid(8);
         }
         auto action=parseScreenStep(step,size,false,listed,shot);
-        if (!action || (action->kind==Kind::Scroll && !action->text.isEmpty())) return bad;
+        if (!action) return bad(stepError(item.toObject()));
+        if (action->kind==Kind::Scroll && !action->text.isEmpty())
+            return bad(QStringLiteral("scroll 不接受 text 字段。"));
         turn.actions.append(*action);
     }
-    if (!validScreenActions(turn.actions,size)) return bad;
+    if (!validScreenActions(turn.actions,size))
+        return bad(QStringLiteral("动作超出当前屏幕范围或数量不合法（最多 12 步；归一化坐标 0..1000；带 screenshotId 时用当前图片像素坐标）。"));
     return turn;
 }
 }

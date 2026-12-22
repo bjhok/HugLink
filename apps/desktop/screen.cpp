@@ -34,7 +34,8 @@ struct PointerCheck {
     Control control;
     std::optional<QPoint> center;
 };
-QString visibleControls(screen::Identity focus,QSize size,QList<Node> &listed,int frame) {
+QString visibleControls(screen::Identity focus,QSize size,QList<Node> &listed,int frame,
+                        QRect region={},QSize localImage={}) {
     if (!focus) return {};
     auto target=Target::bind(focus.window);
     if (!target) return {};
@@ -42,7 +43,7 @@ QString visibleControls(screen::Identity focus,QSize size,QList<Node> &listed,in
     const auto hints=controls.screenHints(target->area.topLeft(),size,[&](QPoint point){
         const auto hit=screen::hit(point);
         return hit.window==focus.window && hit.pid==focus.pid;
-    },&listed,frame);
+    },&listed,frame,region,localImage);
     const bool current=target->current();
     if (!current) listed.clear();
     target->release();
@@ -80,6 +81,29 @@ QByteArray markedObservation(const QImage &frame,QPoint point) {
 }
 bool samePatch(const Patch &p) {
     return p.pixels.isNull() || p.matchesDisplay(screen::capture(p.bounds));
+}
+bool exactHoverPeer(const Control &before,const Control &after) {
+    return !before.blocked && !after.blocked && before.id==after.id && before.role==after.role &&
+           before.label==after.label && before.toggle==after.toggle && before.selected==after.selected &&
+           (before.screenBounds.isEmpty() || before.screenBounds==after.screenBounds);
+}
+// Chromium/Electron often reports a whole document/pane before the pointer
+// arrives and the actual list item or text peer afterwards. Accept a strict
+// refinement at the same point, never a different peer in the same rectangle
+// (that is how hover-replacement menus and popups would be clicked by mistake).
+bool nestedHoverPeer(const Control &before,const Control &after,QPoint point) {
+    if (before.blocked || after.blocked || before.id.isEmpty() || after.id.isEmpty() ||
+        before.id==after.id || before.screenBounds.isEmpty() || after.screenBounds.isEmpty()) return false;
+    if (!before.screenBounds.contains(point) || !after.screenBounds.contains(point)) return false;
+    if (!before.screenBounds.contains(after.screenBounds)) return false;
+    if (before.toggle && after.toggle && before.toggle!=after.toggle) return false;
+    if (before.selected && after.selected && before.selected!=after.selected) return false;
+    if (before.screenBounds==after.screenBounds) {
+        static const QStringList containers{"document","pane","group","control","window"};
+        if (!containers.contains(before.role) &&
+            !(before.role=="list item" && after.role=="text")) return false;
+    }
+    return true;
 }
 QRect barBounds(HWND bar) {
     RECT r{};
@@ -139,6 +163,8 @@ void Session::restoreBar() {
 }
 void Session::startDisplay() {
     officeMode=false;
+    failureReason.clear();
+    failureStreak=0;
     autoInput=prefs.profile().automatic;
     exportFiles=true;
     task.start();
@@ -339,8 +365,13 @@ void Session::captureDisplay() {
         if (size.isEmpty()) return {};
         const auto control=focus ? screen::inspectFocus(focus) : Control{};
         if (control.blocked) return {{},{},{},control,size,{}};
+        const auto view=Screenshot::view(number,size,1600,center);
         QList<Node> listed;
-        const auto hints=shareHints && !center ? visibleControls(focus,size,listed,serial) : QString{};
+        // Hints stay available in a magnified view too (filtered to the crop
+        // and expressed in local image pixels), otherwise detail views leave
+        // the model blind to option ids.
+        const auto hints=shareHints ? visibleControls(focus,size,listed,serial,
+            view.detail ? view.bounds : QRect{}, view.detail ? view.image : QSize{}) : QString{};
         if (screen::focus()!=focus) return {{},{},{},control,size,{}};
         const auto cursor=screen::cursor();
         if (!cursor || *current!=epoch) return {{},{},{},control,size,{}};
@@ -354,9 +385,9 @@ void Session::captureDisplay() {
         if (focus) {
             const auto after=screen::inspectFocus(focus);
             if (after.blocked) return {{},{},{},after,size,{}};
-            if (!control.id.isEmpty() && !control.stable(after)) return {{},{},{},Control::unavailable(QStringLiteral("截图前后键盘焦点控件发生变化")),size,{}};
+            if (!control.id.isEmpty() && !control.sameFocus(after))
+                return {{},{},{},Control::unavailable(QStringLiteral("截图前后键盘焦点控件发生变化")),size,{}};
         }
-        const auto view=Screenshot::view(number,size,1600,center);
         auto scaled=view.render(source);
         QByteArray jpeg;
         QBuffer buffer(&jpeg);
@@ -619,6 +650,16 @@ void Session::waitForResume(int attempts) {
 
 void Session::retryDisplay(const QString &reason) {
     if (!valid()) return;
+    const auto key=reason.simplified();
+    if (key==failureReason) ++failureStreak;
+    else { failureReason=key; failureStreak=1; }
+    if (autoInput && failureStreak>=6) {
+        const int count=failureStreak;
+        failureReason.clear();
+        failureStreak=0;
+        log("hug.session")->warn(QStringLiteral("同一失败连续 %1 次，自动停止: %2").arg(count).arg(key.left(200)));
+        return finish(QStringLiteral("同一原因连续失败 %1 次，已自动停止以避免继续无效重试：%2").arg(count).arg(reason));
+    }
     if (!task.repair(task.ticket(),autoInput)) {
         if (!autoInput) return pauseDisplay(reason+QStringLiteral("\n请检查目标窗口，准备好后点「继续」。"));
         return finish(QStringLiteral("任务状态已改变，未执行旧动作。"));
@@ -664,6 +705,7 @@ void Session::advanceDisplay() {
         return waitDisplay();
     }
     display.expectedControl.clear();
+    display.expectedBounds={};
     if (proposed.clicks() && !proposed.targetLabel.isEmpty()) {
         // Never snap to the nearest button. Only center an unambiguous match
         // already under the proposed point in this frame's filtered hints.
@@ -681,10 +723,12 @@ void Session::advanceDisplay() {
         if (match) {
             proposed.point=match->bounds.center();
             display.expectedControl=match->runtime;
+            display.expectedBounds=match->bounds;
         }
     }
     preview=screenPreview(proposed);
     baseline={}; patch={}; endPatch={}; images->image={};
+    display.targetRetries=2;
     display.offset=0;
     const auto focus=screen::focus();
     if (proposed.pointer()) {
@@ -729,73 +773,7 @@ void Session::advanceDisplay() {
         watcher->deleteLater(); capturing=false;
         if (!task.thinking(id) || !valid()) return;
         const auto check=watcher->result();
-        baseline=check.control;
-        if (display.origin!=screen::focus() || screen::size()!=display.size) {
-            history+=QStringLiteral("显示器或前台窗口已变化，正在重新观察。\n");
-            return observeDisplay();
-        }
-        if (proposed.clicks() && screen::hit(proposed.point)!=display.destination)
-            return retryDisplay(QStringLiteral("目标窗口已变化，未点击，请重新定位。"));
-        if (baseline.protectedInput()) return pauseDisplay(protectedNotice);
-        if (baseline.blocked)
-            return retryDisplay(QStringLiteral("目标控件暂不可用，未执行该步骤及后续动作。请根据新画面重新定位或等待加载，继续原任务。"));
-        if (!display.expectedControl.isEmpty() && (baseline.id!=display.expectedControl ||
-            display.destination.window!=display.origin.window || display.destination.pid!=display.origin.pid))
-            return retryDisplay(QStringLiteral("目标控件身份已变化，未点击，请根据新截图定位。"));
-        if (!proposed.targetLabel.isEmpty() && baseline.label.simplified()!=proposed.targetLabel)
-            return retryDisplay(QStringLiteral("坐标处的控件名称与目标不符，未点击。请核对最新截图和控件中心，不要在附近试点。"));
-        if (proposed.reference) {
-            const auto it=std::find_if(display.listed.cbegin(),display.listed.cend(),
-                [this](const Node &n){return n.reference==proposed.reference;});
-            if (it==display.listed.cend() || it->role!=baseline.role || (it->option() && baseline.checked()!=false))
-                return retryDisplay(QStringLiteral("目标类型或选中状态已改变，未再次点击。请按新画面继续。"));
-        }
-        if (check.center) {
-            if (screen::hit(*check.center)!=display.destination)
-                return retryDisplay(QStringLiteral("控件中心已被遮挡，未点击。请重新观察。"));
-            proposed.point=*check.center;
-            if (!clearPointerPath()) return;
-            const auto &last=display.lastClick;
-            if (display.destination==display.lastClickWindow && !last.pixels.isNull() &&
-                (proposed.point-last.bounds.topLeft()-last.center).manhattanLength()<=12 &&
-                last.matchesDisplay(frame.copy(last.bounds)))
-                return retryDisplay(QStringLiteral("控件中心没有变化，已阻止重复点击。请核对结果。"));
-            preview=screenPreview(proposed);
-            patch=Patch::around(frame,proposed.point);
-        }
-        // On downscaled desktops an unbound visual click may miss a small
-        // target by a whole row. Ask for fresh detail before moving at all.
-        if (autoInput && proposed.kind==Kind::Click && proposed.normalizedPoint &&
-            proposed.targetLabel.isEmpty() && !shotView.detail && shotView.source!=shotView.image &&
-            (baseline.id.isEmpty() || baseline.role=="pane" || baseline.role=="window" ||
-             baseline.role=="document" || baseline.role=="control")) {
-            display.actions.clear();
-            history+=QStringLiteral("缩略图落点没有明确控件，鼠标尚未移动。请在新局部图中用截图编号和图内像素定位目标，找不到则 wait 返回全屏。\n");
-            return lookAgain(proposed.point);
-        }
-        if (!proposed.pointer() && display.index && display.effectAction &&
-            (display.effectAction->kind==Kind::Click || display.effectAction->kind==Kind::Press)) {
-            const auto &prior=display.effectControl;
-            if (!baseline.focused || (baseline.role!="edit" && baseline.role!="document") ||
-                !prior.same(baseline) || (prior.value && prior.value!=baseline.value)) {
-                display.actions.clear();
-                log("hug.screen")->info(QStringLiteral("同批输入前无法确认编辑控件或焦点，重新观察，未执行: %1").arg(screenPreview(proposed)));
-                history+=QStringLiteral("无法确认同批输入的编辑控件，未输入，请重新核对焦点。\n");
-                return observeDisplay();
-            }
-        }
-        if (!proposed.pointer() && !display.effectAction && !display.snapshot.id.isEmpty() && !display.snapshot.stable(baseline)) {
-            log("hug.screen")->info(QStringLiteral("观察后输入控件或焦点已变化，重新观察，未执行: %1").arg(screenPreview(proposed)));
-            history+=QStringLiteral("输入框内容已变化，正在重新观察。\n");
-            return observeDisplay();
-        }
-        if (prefs.profile().verifyClicks && autoInput && proposed.clicks() && display.expectedControl.isEmpty()) {
-            const auto jpeg=markedObservation(frame,proposed.point);
-            if (jpeg.isEmpty()) return retryDisplay(QStringLiteral("无法复核点击落点，未执行"));
-            show(QStringLiteral("正在核对点击位置 · 未点击"));
-            return send(provider.pointCheck(goal,preview,jpeg),id,true);
-        }
-        reviewDisplay();
+        targetChecked(id,check.control,check.center);
     });
     watcher->setFuture(QtConcurrent::run([focus,a=proposed,dest=display.destination,size=display.size]() -> PointerCheck {
         if (!a.clicks()) return {screen::inspectFocus(focus),{}};
@@ -810,6 +788,135 @@ void Session::advanceDisplay() {
         }
         return {original,{}};
     }));
+}
+
+void Session::recheckTarget(quint64 id,std::optional<QPoint> center) {
+    capturing=true;
+    auto watcher=new QFutureWatcher<Control>(this);
+    connect(watcher,&QFutureWatcher<Control>::finished,this,[this,watcher,id,center]{
+        watcher->deleteLater(); capturing=false;
+        if (!task.thinking(id) || !valid()) return;
+        targetChecked(id,watcher->result(),center);
+    });
+    const auto dest=display.destination;
+    const auto point=proposed.point;
+    watcher->setFuture(QtConcurrent::run([dest,point]{ return screen::inspectPoint(dest,point); }));
+}
+
+void Session::targetChecked(quint64 id,const Control &control,std::optional<QPoint> center) {
+    baseline=control;
+    if (display.origin!=screen::focus() || screen::size()!=display.size) {
+        history+=QStringLiteral("显示器或前台窗口已变化，正在重新观察。\n");
+        return observeDisplay();
+    }
+    if (proposed.clicks() && screen::hit(proposed.point)!=display.destination)
+        return retryDisplay(QStringLiteral("目标窗口已变化，未点击，请重新定位。"));
+    if (baseline.protectedInput()) return pauseDisplay(protectedNotice);
+    if (baseline.blocked)
+        return retryDisplay(QStringLiteral("目标控件暂不可用，未执行该步骤及后续动作。请根据新画面重新定位或等待加载，继续原任务。"));
+    bool refined=false;
+    if (!display.expectedControl.isEmpty()) {
+        const bool sameWindow=display.destination.window==display.origin.window &&
+                              display.destination.pid==display.origin.pid;
+        const bool exact=sameWindow && baseline.id==display.expectedControl;
+        // The tree walk used for hints may report a button while
+        // ElementFromPoint returns an inner text/icon peer (or vice versa in
+        // Electron/Chromium). The same visual target can therefore have a
+        // different runtime id; accept it only when the actual peer's bounds
+        // are inside the hinted control's rectangle at the same point.
+        refined=!exact && sameWindow && !baseline.screenBounds.isEmpty() &&
+                !display.expectedBounds.isEmpty() &&
+                display.expectedBounds.contains(baseline.screenBounds) &&
+                display.expectedBounds.contains(proposed.point) &&
+                baseline.screenBounds.contains(proposed.point);
+        if (!exact && !refined) {
+            if (autoInput && display.targetRetries>0) {
+                --display.targetRetries;
+                log("hug.screen")->info(QStringLiteral("点击前控件身份暂不一致，重试 · 期望 %1 区域 %2,%3 %4x%5 · 实际 %6/%7「%8」区域 %9,%10 %11x%12")
+                    .arg(display.expectedControl.left(32))
+                    .arg(display.expectedBounds.x()).arg(display.expectedBounds.y())
+                    .arg(display.expectedBounds.width()).arg(display.expectedBounds.height())
+                    .arg(baseline.role, baseline.id.left(32), baseline.label.left(40))
+                    .arg(baseline.screenBounds.x()).arg(baseline.screenBounds.y())
+                    .arg(baseline.screenBounds.width()).arg(baseline.screenBounds.height()));
+                QTimer::singleShot(120,this,[this,id,center]{
+                    if (task.thinking(id) && valid()) recheckTarget(id,center);
+                });
+                return;
+            }
+            log("hug.screen")->warn(QStringLiteral("目标控件身份已变化，未点击 · 期望 %1 区域 %2,%3 %4x%5 · 实际 %6/%7「%8」区域 %9,%10 %11x%12")
+                .arg(display.expectedControl.left(32))
+                .arg(display.expectedBounds.x()).arg(display.expectedBounds.y())
+                .arg(display.expectedBounds.width()).arg(display.expectedBounds.height())
+                .arg(baseline.role, baseline.id.left(32), baseline.label.left(40))
+                .arg(baseline.screenBounds.x()).arg(baseline.screenBounds.y())
+                .arg(baseline.screenBounds.width()).arg(baseline.screenBounds.height()));
+            return retryDisplay(QStringLiteral("目标控件身份已变化，未点击，请根据新截图定位。"));
+        }
+        if (refined)
+            log("hug.screen")->info(QStringLiteral("点击前命中提示控件的子元素，身份关系一致 · 期望 %1 区域 %2,%3 %4x%5 · 实际 %6/%7「%8」区域 %9,%10 %11x%12")
+                .arg(display.expectedControl.left(32))
+                .arg(display.expectedBounds.x()).arg(display.expectedBounds.y())
+                .arg(display.expectedBounds.width()).arg(display.expectedBounds.height())
+                .arg(baseline.role, baseline.id.left(32), baseline.label.left(40))
+                .arg(baseline.screenBounds.x()).arg(baseline.screenBounds.y())
+                .arg(baseline.screenBounds.width()).arg(baseline.screenBounds.height()));
+    }
+    if (!refined && !proposed.targetLabel.isEmpty() && baseline.label.simplified()!=proposed.targetLabel)
+        return retryDisplay(QStringLiteral("坐标处的控件名称与目标不符，未点击。请核对最新截图和控件中心，不要在附近试点。"));
+    if (proposed.reference) {
+        const auto it=std::find_if(display.listed.cbegin(),display.listed.cend(),
+            [this](const Node &n){return n.reference==proposed.reference;});
+        if (it==display.listed.cend() || (!refined && it->role!=baseline.role) ||
+            (it->option() && !refined && baseline.checked()!=false))
+            return retryDisplay(QStringLiteral("目标类型或选中状态已改变，未再次点击。请按新画面继续。"));
+    }
+    if (center) {
+        if (screen::hit(*center)!=display.destination)
+            return retryDisplay(QStringLiteral("控件中心已被遮挡，未点击。请重新观察。"));
+        proposed.point=*center;
+        if (!clearPointerPath()) return;
+        const auto &last=display.lastClick;
+        if (display.destination==display.lastClickWindow && !last.pixels.isNull() &&
+            (proposed.point-last.bounds.topLeft()-last.center).manhattanLength()<=12 &&
+            last.matchesDisplay(frame.copy(last.bounds)))
+            return retryDisplay(QStringLiteral("控件中心没有变化，已阻止重复点击。请核对结果。"));
+        preview=screenPreview(proposed);
+        patch=Patch::around(frame,proposed.point);
+    }
+    // On downscaled desktops an unbound visual click may miss a small
+    // target by a whole row. Ask for fresh detail before moving at all.
+    if (autoInput && proposed.kind==Kind::Click && proposed.normalizedPoint &&
+        proposed.targetLabel.isEmpty() && !shotView.detail && shotView.source!=shotView.image &&
+        (baseline.id.isEmpty() || baseline.role=="pane" || baseline.role=="window" ||
+         baseline.role=="document" || baseline.role=="control")) {
+        display.actions.clear();
+        history+=QStringLiteral("缩略图落点没有明确控件，鼠标尚未移动。请在新局部图中用截图编号和图内像素定位目标，找不到则 wait 返回全屏。\n");
+        return lookAgain(proposed.point);
+    }
+    if (!proposed.pointer() && display.index && display.effectAction &&
+        (display.effectAction->kind==Kind::Click || display.effectAction->kind==Kind::Press)) {
+        const auto &prior=display.effectControl;
+        if (!baseline.focused || (baseline.role!="edit" && baseline.role!="document") ||
+            !prior.same(baseline) || (prior.value && prior.value!=baseline.value)) {
+            display.actions.clear();
+            log("hug.screen")->info(QStringLiteral("同批输入前无法确认编辑控件或焦点，重新观察，未执行: %1").arg(screenPreview(proposed)));
+            history+=QStringLiteral("无法确认同批输入的编辑控件，未输入，请重新核对焦点。\n");
+            return observeDisplay();
+        }
+    }
+    if (!proposed.pointer() && !display.effectAction && !display.snapshot.id.isEmpty() && !display.snapshot.sameFocus(baseline)) {
+        log("hug.screen")->info(QStringLiteral("观察后输入控件或焦点已变化，重新观察，未执行: %1").arg(screenPreview(proposed)));
+        history+=QStringLiteral("输入框内容已变化，正在重新观察。\n");
+        return observeDisplay();
+    }
+    if (prefs.profile().verifyClicks && autoInput && proposed.clicks() && display.expectedControl.isEmpty()) {
+        const auto jpeg=markedObservation(frame,proposed.point);
+        if (jpeg.isEmpty()) return retryDisplay(QStringLiteral("无法复核点击落点，未执行"));
+        show(QStringLiteral("正在核对点击位置 · 未点击"));
+        return send(provider.pointCheck(goal,preview,jpeg),id,true);
+    }
+    reviewDisplay();
 }
 
 void Session::reviewDisplay() {
@@ -863,7 +970,8 @@ void Session::commitDisplay() {
             return observeDisplay();
         }
         if (now.protectedInput()) return pauseDisplay(protectedNotice);
-        if (now.blocked || now.id!=baseline.id || (!baseline.id.isEmpty() && !baseline.stable(now)))
+        if (now.blocked || (!baseline.id.isEmpty() && !baseline.sameFocus(now)) ||
+            (baseline.id.isEmpty() && now.id!=baseline.id))
             return retryDisplay(QStringLiteral("输入目标已变化，未输入。请核对新画面，先定位正确输入框再继续。"));
         injectDisplay();
     });
@@ -943,33 +1051,46 @@ void Session::verifyHoveredClick(quint64 id,int retries,QImage prior) {
         if (screen::focus()!=display.origin || screen::size()!=display.size ||
             screen::hit(proposed.point)!=display.destination)
             return retryDisplay(QStringLiteral("悬停后目标窗口已变化，未点击。请重新定位。"));
-        if (now.blocked || now.id!=baseline.id || now.role!=baseline.role || now.label!=baseline.label ||
-            (!baseline.screenBounds.isEmpty() && now.screenBounds!=baseline.screenBounds) ||
-            now.toggle!=baseline.toggle || now.selected!=baseline.selected) {
+        const bool samePeer=exactHoverPeer(baseline,now);
+        const bool nestedPeer=!samePeer && nestedHoverPeer(baseline,now,proposed.point);
+        const auto describe=[&](const Control &c){
+            return QStringLiteral("%1/%2「%3」 区域 %4,%5 %6x%7")
+                .arg(c.role,c.id.left(32),c.label.left(40))
+                .arg(c.screenBounds.x()).arg(c.screenBounds.y())
+                .arg(c.screenBounds.width()).arg(c.screenBounds.height());
+        };
+        if (now.blocked || (!samePeer && !nestedPeer)) {
             // Hover can briefly rebuild a UIA peer. Only the original identity
-            // can pass, and the original pixels still have to match below.
+            // (or a container-to-child refinement) can pass.
             if (autoInput && retries>0) {
                 QTimer::singleShot(120,this,[this,id,retries]{
                     if (task.ticket()==id && valid()) verifyHoveredClick(id,retries-1);
                 });
                 return;
             }
-            log("hug.screen")->warn(QStringLiteral("悬停后控件身份变化，未点击 · 原 %1/%2「%3」 现 %4/%5「%6」%7")
-                .arg(baseline.role, baseline.id.left(32), baseline.label.left(40),
-                     now.role, now.id.left(32), now.label.left(40),
-                     now.blocked && !now.reason.isEmpty() ? QStringLiteral(" · ") + now.reason : QString()));
+            log("hug.screen")->warn(QStringLiteral("悬停后控件身份变化，未点击 · 原 %1 现 %2%3")
+                .arg(describe(baseline),describe(now),
+                     now.blocked && !now.reason.isEmpty() ? QStringLiteral(" · ")+now.reason : QString()));
             return retryDisplay(QStringLiteral("悬停后目标控件已变化，未点击。请核对最新画面。"));
         }
+        if (nestedPeer)
+            log("hug.screen")->info(QStringLiteral("悬停后控件由容器细化为子元素，身份关系一致 · 原 %1 → 现 %2")
+                .arg(describe(baseline),describe(now)));
         const auto crop=screen::capture(patch.bounds);
         if (patch.matchesDisplay(crop)) return injectDisplay();
 
-        // A page may animate a CSS transition on hover. Keep sampling until the
-        // hovered picture holds still for two consecutive frames, then accept a
-        // tint-only change on the exact same, independently identified control.
+        // A page may animate a CSS transition or change its hover styling.
+        // Keep sampling until the picture holds still for two consecutive
+        // frames. With the exact same UIA peer the pixel difference is then
+        // treated as styling, not as new content; a parent-to-child refinement
+        // additionally has to remain a mild colour change.
         const bool stableSample=!prior.isNull() && prior==crop;
-        if (stableSample && now.stable(baseline) && patch.mildHover(crop)) {
-            log("hug.screen")->info(QStringLiteral("悬停后画面稳定为轻微样式变化，控件身份一致，允许点击 · %1/%2「%3」")
-                .arg(now.role, now.id.left(32), now.label.left(40)));
+        if (stableSample && samePeer) {
+            log("hug.screen")->info(QStringLiteral("悬停后控件身份稳定且连续帧一致，允许点击 · %1").arg(describe(now)));
+            return injectDisplay();
+        }
+        if (stableSample && nestedPeer && patch.mildHover(crop)) {
+            log("hug.screen")->info(QStringLiteral("悬停后控件细化为子元素且画面稳定为轻微变化，允许点击 · %1").arg(describe(now)));
             return injectDisplay();
         }
         if (retries>0) {
@@ -978,9 +1099,10 @@ void Session::verifyHoveredClick(quint64 id,int retries,QImage prior) {
             });
             return;
         }
-        log("hug.screen")->warn(QStringLiteral("悬停校验失败，未点击 · 控件 %1/%2「%3」 身份稳定 %4 轻微变化 %5 连续帧一致 %6")
-            .arg(now.role, now.id.left(32), now.label.left(40),
-                 now.stable(baseline) ? QStringLiteral("是") : QStringLiteral("否"),
+        log("hug.screen")->warn(QStringLiteral("悬停校验失败，未点击 · 原 %1 现 %2 · 身份稳定 %3 身份细化 %4 轻微变化 %5 连续帧一致 %6")
+            .arg(describe(baseline),describe(now),
+                 samePeer ? QStringLiteral("是") : QStringLiteral("否"),
+                 nestedPeer ? QStringLiteral("是") : QStringLiteral("否"),
                  patch.mildHover(crop) ? QStringLiteral("是") : QStringLiteral("否"),
                  stableSample ? QStringLiteral("是") : QStringLiteral("否")));
         retryDisplay(QStringLiteral("悬停后目标控件附近的画面仍有变化，未点击。请核对最新画面。"));
@@ -1039,6 +1161,8 @@ void Session::injectDisplay() {
 
 void Session::displaySubmitted() {
     lookRequests=0;
+    failureReason.clear();
+    failureStreak=0;
     if (proposed.kind==Kind::Click) display.needsRefocus=false;
     if (proposed.kind!=Kind::Move) {
         display.effectAction=proposed;

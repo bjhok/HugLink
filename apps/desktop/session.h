@@ -111,6 +111,8 @@ private:
         hug::Patch lastClick;
         QList<hug::Node> listed;
         QString expectedControl;
+        QRect expectedBounds;
+        int targetRetries=0;
         hug::Actions actions;
         int index=0, offset=0, submitted=0, waits=0;
         hug::Control snapshot;
@@ -150,6 +152,8 @@ private:
     void commitDisplay();
     void verifyPointer(quint64 id, int retries);
     void movePointer(quint64 id);
+    void targetChecked(quint64 id,const hug::Control &control,std::optional<QPoint> center);
+    void recheckTarget(quint64 id,std::optional<QPoint> center);
     void verifyHoveredClick(quint64 id,int retries=2,QImage prior={});
     void injectDisplay();
     void displaySubmitted();
@@ -224,6 +228,8 @@ private:
     hug::Provider provider{};
     QString goal, history, preview;
     QString message;
+    QString failureReason;
+    int failureStreak=0;
     QNetworkAccessManager network;
     QNetworkReply *reply{};
     QTimer guard;

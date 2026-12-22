@@ -106,6 +106,9 @@ static QString pointLabel;
 static bool replaceControl=false,replacePixels=false;
 static int hoverTintSamples=0, hoverFlickerFrame=0, transientPeers=0;
 static bool hoverFlicker=false;
+static bool hoverRefine=false;
+static QString hoverChildRole;
+static QRect hoverBaseBounds, hoverChildBounds;
 static int fullShots{};
 static int afterWrite{};
 Control inspectPoint(Identity,QPoint p) {
@@ -113,6 +116,18 @@ Control inspectPoint(Identity,QPoint p) {
         Control c{QString::number(i),"checkbox"};
         c.toggle=bool(checkedMask.load() & (1<<i));
         c.label=i ? "Beta" : "Alpha";
+        return c;
+    }
+    if (hoverRefine) {
+        if (mouse==p && !hoverChildRole.isEmpty()) {
+            Control c{"child",hoverChildRole,false,false};
+            c.label=pointLabel;
+            c.screenBounds=hoverChildBounds;
+            return c;
+        }
+        Control c{"doc","document",false,true};
+        c.label="";
+        c.screenBounds=hoverBaseBounds;
         return c;
     }
     if (unavailablePoints>0) { --unavailablePoints; return Control::unavailable(); }
@@ -201,6 +216,7 @@ void reset() {
     pathPoints.clear(); divertPointer=false;
     unavailablePoints=blockFocusOnRead=0;
     pointLabel.clear(); replaceControl=replacePixels=false; hoverTintSamples=hoverFlickerFrame=transientPeers=0; hoverFlicker=false;
+    hoverRefine=false; hoverChildRole.clear(); hoverBaseBounds={}; hoverChildBounds={};
     changedCrops=0; sample=false; fullShots=afterWrite=0; value.clear(); clickable=true; events.clear(); mouse={40,40}; active={first,first,1}; secret=false; darkScene=false; changeAfterCharacter=false; shots=0;
 }
 }

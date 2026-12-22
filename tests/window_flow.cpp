@@ -711,10 +711,37 @@ private slots:
         QCOMPARE(mouse,QPoint(40,40));
         reset(); replaceControl=true;
         rejected(R"({"action":"double_click","x":200,"y":500})","悬停后目标控件");
-        reset(); clickable=false; pointLabel="Play"; replacePixels=true;
-        rejected(R"({"action":"right_click","x":200,"y":500})","悬停后目标控件");
+        // A document refining into a list item with a large pixel change is
+        // still a new-looking target and must wait for the next observation.
+        reset(); clickable=false; pointLabel="Play";
+        hoverRefine=true; hoverBaseBounds=QRect(140,350,200,100);
+        hoverChildRole="list item"; hoverChildBounds=QRect(200,380,80,40);
+        replacePixels=true;
+        rejected(R"({"action":"click","x":200,"y":500})","悬停后目标控件");
         reset(); hoverFlicker=true;
         rejected(R"({"action":"click","x":200,"y":500})","悬停后目标控件");
+        // Same UIA peer + two identical frames: the pixel change is hover
+        // styling rather than new content.
+        reset(); clickable=false; pointLabel="Play"; replacePixels=true;
+        s.ask("Click after a stable large style change");
+        respond(R"({"action":"observe"})","latest_user_request",false);
+        respond(R"({"action":"click","x":200,"y":500})","primary display");
+        respond(R"({"action":"answer","text":"done"})",QStringLiteral("已提交").toUtf8());
+        QTRY_VERIFY(!s.active());
+        QCOMPARE(events.size(),1);
+        QCOMPARE(s.status(),QString("done"));
+        // A document -> list item refinement at the same point with stable
+        // pixels is allowed (Chromium reports the container before hover).
+        reset(); clickable=false; pointLabel="Play";
+        hoverRefine=true; hoverBaseBounds=QRect(140,350,200,100);
+        hoverChildRole="list item"; hoverChildBounds=QRect(200,380,80,40);
+        s.ask("Click an option inside the document");
+        respond(R"({"action":"observe"})","latest_user_request",false);
+        respond(R"({"action":"click","x":200,"y":500})","primary display");
+        respond(R"({"action":"answer","text":"done"})",QStringLiteral("已提交").toUtf8());
+        QTRY_VERIFY(!s.active());
+        QCOMPARE(events.size(),1);
+        QCOMPARE(s.status(),QString("done"));
         reset(); hoverTintSamples=3;
         s.ask("Click after a stable hover tint");
         respond(R"({"action":"observe"})","latest_user_request",false);
@@ -743,6 +770,22 @@ private slots:
         QCOMPARE(hoverTintSamples,0);
         QCOMPARE(events.first().kind,hug::Kind::Click);
         QVERIFY(value.isEmpty());
+        reset();
+    }
+    void repeatedFailureStops() {
+        using namespace hug::screen;
+        reset(); clickable=false; pointLabel="Next";
+        Preview preview;
+        Session s(&preview);
+        s.preferences()->choose(0);
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false,true));
+        s.ask("Click the Play button");
+        respond(R"({"action":"observe"})","latest_user_request",false);
+        for (int i=0;i<6;++i)
+            respond(R"({"action":"click","x":200,"y":500,"target":"Play"})","primary display");
+        QTRY_VERIFY_WITH_TIMEOUT(!s.active(),5000);
+        QVERIFY(s.status().contains(QStringLiteral("同一原因连续失败")));
+        QVERIFY(events.isEmpty());
         reset();
     }
     void detailClickAndStalePixels() {

@@ -41,7 +41,7 @@ void Session::prepareAction(const Action &action, quint64 id) {
             return replan(QStringLiteral("控件已变化或被遮挡，请重新定位"));
         if (proposed.kind==Kind::Type && committed.contains(QString::number(activeWindow)+":"+baseline.id+"|"+preview))
             return replan(QStringLiteral("同一输入框已提交过这些文字，请检查截图，勿重复输入"));
-        if (!proposed.pointer() && nativeFeatures() && !observed.stable(baseline))
+        if (!proposed.pointer() && nativeFeatures() && !observed.sameFocus(baseline))
             return finish(QStringLiteral("等待模型期间焦点或内容已变化，未输入"));
         observed = {};
         if (pointerNeedsFrame()) images->image = patch.marked();
@@ -90,7 +90,7 @@ void Session::checkBefore() {
         // Custom surfaces may have no UIA peer. The pinned HWND, client bounds and
         // hit-testing still apply, as do pixel checks for model-proposed clicks.
         if (control.id.isEmpty()) return now.id.isEmpty();
-        return control.stable(now);
+        return control.sameFocus(now);
     }));
 }
 
