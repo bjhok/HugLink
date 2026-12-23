@@ -68,6 +68,10 @@ void Session::runStep(quint64 id, int index) {
         if (unopened) report += QStringLiteral(" · %1 个文件未能自动打开").arg(unopened);
         return finish(report);
     }
+    if (budget.elapsed()>=deadline) {
+        nextPlanStep=index;
+        return pauseForTimeout();
+    }
     const auto step = plan.at(index);
     const bool creates = !step.extension().isEmpty();
     log("hug.office")->info(QStringLiteral("步骤 %1/%2: %3").arg(index+1).arg(plan.size())
@@ -84,7 +88,10 @@ void Session::runStep(quint64 id, int index) {
         if (path.isEmpty() && tool!=OfficeTool::Web) {
             // Some planners return a single open step even when the request
             // also contains a follow-up task. Verify it on screen, do not exit.
-            if (plan.size()==1 && prefs.profile().primary) return launchAndObserve(tool,appName);
+            if (plan.size()==1 && (prefs.profile().primary || tool==OfficeTool::OpenApplication)) {
+                task.plan();
+                return launchAndObserve(tool,appName);
+            }
             return openApplication(tool,appName,[this,id,index]{ runStep(id,index+1); });
         }
         const auto &argument = tool == OfficeTool::Web ? web : path;

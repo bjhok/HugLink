@@ -27,6 +27,8 @@ Preferences::Preferences() {
     current.desktop=s.value("desktop",false).toBool();
     current.primary=current.desktop && s.value("primary",false).toBool();
     current.pointerSpeed=qBound(0,s.value("pointerSpeed",1).toInt(),2);
+    const int minutes=s.value("taskMinutes",15).toInt();
+    if (minutes>=1 && minutes<=1440) current.taskMinutes=minutes;
     current.liveScreen=current.primary && s.value("liveScreen",false).toBool();
     current.controlHints=current.primary && s.value("controlHints",false).toBool();
     current.verifyClicks=current.primary && s.value("verifyClicks",false).toBool();
@@ -63,10 +65,15 @@ void Preferences::configureKey(const QString &url) {
     }
     draft.provider.endpoint=p.endpoint;
     const auto status=configureCredential(p.endpoint);
+    emit connectionChanged();
     log("hug.prefs")->info(QStringLiteral("配置密钥 (%1): %2").arg(p.endpoint.host(), status));
     notify(status);
 }
-bool Preferences::save(const QString &url,const QString &model,bool desktop,bool automatic,bool openFiles,bool gpu,bool selection,bool primary,bool firstFrame,bool liveScreen,int pointerSpeed,bool controlHints,bool verifyClicks) {
+bool Preferences::save(const QString &url,const QString &model,bool desktop,bool automatic,bool openFiles,bool gpu,bool selection,bool primary,bool firstFrame,bool liveScreen,int pointerSpeed,bool controlHints,bool verifyClicks,int taskMinutes) {
+    if (taskMinutes<1 || taskMinutes>1440) {
+        notify(QStringLiteral("任务时长请填写 1 到 1440 之间的整数分钟"));
+        return false;
+    }
     if (custom()) {
         draft.provider.endpoint=QUrl(url.trimmed(),QUrl::StrictMode);
         draft.provider.model=model.trimmed();
@@ -83,6 +90,7 @@ bool Preferences::save(const QString &url,const QString &model,bool desktop,bool
     s.setValue("desktop", draft.desktop=desktop);
     s.setValue("primary", draft.primary=desktop && primary);
     s.setValue("pointerSpeed",draft.pointerSpeed=qBound(0,pointerSpeed,2));
+    s.setValue("taskMinutes",draft.taskMinutes=taskMinutes);
     s.setValue("liveScreen",draft.liveScreen=draft.primary && liveScreen);
     s.setValue("controlHints",draft.controlHints=draft.primary && controlHints);
     s.setValue("verifyClicks",draft.verifyClicks=draft.primary && verifyClicks);
@@ -110,7 +118,10 @@ bool Preferences::save(const QString &url,const QString &model,bool desktop,bool
         .arg(draft.openFiles ? QStringLiteral("开") : QStringLiteral("关"))
         .arg(draft.gpu ? QStringLiteral("开") : QStringLiteral("关"))
         .arg(draft.selection ? QStringLiteral("开") : QStringLiteral("关")));
+    const bool reset=current.index!=draft.index || current.provider.endpoint!=draft.provider.endpoint ||
+                     current.provider.model!=draft.provider.model;
     current=draft;
+    if (reset) emit connectionChanged();
     emit optionsChanged();
     emit saved();
     return true;

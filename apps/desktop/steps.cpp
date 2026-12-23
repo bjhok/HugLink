@@ -1,6 +1,7 @@
 #include "session.h"
 #include "core/logging.h"
 #include "core/policy/delegation.h"
+#include "platform/windows/apps.h"
 #include <QFutureWatcher>
 #include <QtConcurrent/QtConcurrentRun>
 #include <QThread>
@@ -14,6 +15,12 @@ std::optional<QPoint> at(const Action &action) {
 }
 
 void Session::prepareAction(const Action &action, quint64 id) {
+    if (action.pointer() && !target->uncovered(action)) return waitForClearance(id,action);
+    const auto warning=progress.loopWarning(action);
+    if (!warning.isEmpty()) {
+        if (task.repairCount()>=2) return pauseDisplay(warning);
+        return replan(warning);
+    }
     if (progress.repeatedScroll(action))
         return replan(QStringLiteral("已阻止重复滚动。请检查当前窗口、滚动区域和可见目标。"));
     preview = action.preview();
@@ -33,6 +40,10 @@ void Session::prepareAction(const Action &action, quint64 id) {
         if (!task.thinking(id) || !valid()) return;
         baseline = watcher->result();
         if (baseline.blocked) return finish(QStringLiteral("目标受保护或不在当前应用，已停止"));
+        if (auto warning=progress.checkTarget(proposed,baseline); !warning.isEmpty()) {
+            if (task.repairCount()>=2) return pauseDisplay(warning);
+            return replan(warning);
+        }
         if ((nativeFeatures() && baseline.id.isEmpty() && !proposed.pointer() && proposed.kind!=Kind::Press) ||
             (windowNode && (baseline.id!=windowNode->runtime || baseline.role!=windowNode->role ||
              (!windowNode->name.isEmpty() && windowNode->name.size()<=96 &&
@@ -73,6 +84,7 @@ void Session::checkBefore() {
         capturing = false;
         watcher->deleteLater();
         if (task.ticket() != id || !valid()) return;
+        if (proposed.pointer() && !target->uncovered(proposed)) return waitForClearance(id,proposed);
         if (shown.hasExpired(3000) || !watcher->result())
             return replan(QStringLiteral("控件或操作区域已变化，未执行，请重新观察"));
         execute(id);
@@ -94,13 +106,44 @@ void Session::checkBefore() {
     }));
 }
 
+void Session::waitForClearance(quint64 id,Action point,int attempts) {
+    if (task.ticket()!=id || !valid()) return;
+    if (attempts==10) {
+        if (!task.repair(id,true)) return pauseDisplay(QStringLiteral("目标被遮挡，请移开遮挡后继续。"));
+        id=task.ticket();
+        proposed={}; baseline={}; patch={}; endPatch={}; images->image={};
+        log("hug.session")->info(QStringLiteral("目标被遮挡，已撤销待执行操作，等待重新观察"));
+        show(QStringLiteral("目标被遮挡，正在等待恢复 · 未操作"));
+    }
+    if (!target->current()) return pauseDisplay(QStringLiteral("窗口已变化，请核对目标后继续。"));
+    if (!attempts) return pauseDisplay(QStringLiteral("目标仍被遮挡，未执行。请移开遮挡后点「继续」。"));
+    if (!target->uncovered(point)) {
+        QTimer::singleShot(200,this,[this,id,point,attempts]{waitForClearance(id,point,attempts-1);});
+        return;
+    }
+    history+=QStringLiteral("遮挡已消失，上一步未执行，请按新图重新规划。\n");
+    if (!continuous && scope.size()<2) return show(QStringLiteral("遮挡已消失，批准后重新观察"),true);
+    observe();
+}
+
 void Session::execute(quint64 id) {
     images->image = {};
     endPatch = {};
-    if (!task.approve(id, *target))
+    const auto approved=task.consume(id);
+    if (!approved || !target->current()) return finish(QStringLiteral("目标已改变，未完成输入，不自动重试"));
+    if (!target->submit(*approved)) {
+        // Only a pre-injection hit-test failure is recoverable. Never replay partial SendInput.
+        if (target->occluded) return waitForClearance(id,*approved);
         return finish(target->inputError.isEmpty() ? QStringLiteral("目标已改变，未完成输入，不自动重试") : target->inputError);
+    }
+    clickedDocument.clear();
+    if (autoInput && proposed.kind==Kind::Click) {
+        clickedDocument=tree.documentId();
+        navigationUntil=budget.elapsed()+3000;
+    }
     log("hug.session")->info(QStringLiteral("提交单窗口动作: %1").arg(preview.simplified().left(200)));
     remember(proposed);
+    progress.clicked(proposed,baseline);
     task.inputSubmitted(id);
     if (proposed.kind!=Kind::Move) {
         lastWindowClick=activeWindow;
@@ -187,5 +230,15 @@ void Session::nextRound(std::optional<Control> expected) {
     }
     target->release();
     target = refreshed;
+    if (scope.at(activeWindow).title!=target->title &&
+        (!clickedDocument.isEmpty() || matchesApplication(target->pid,OfficeTool::Browser))) {
+        scope[activeWindow].title=target->title;
+        if (clickedDocument.isEmpty() || budget.elapsed()>navigationUntil || !scope.at(activeWindow).matches()) {
+            releaseSource();
+            return pauseDisplay(QStringLiteral("窗口内容已变化，请确认「%1」后继续。").arg(scope.at(activeWindow).title.left(80)));
+        }
+        requiredDocument=std::exchange(clickedDocument,QString{});
+        expected.reset();
+    }
     observe(std::move(expected));
 }

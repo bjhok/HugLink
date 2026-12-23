@@ -67,6 +67,10 @@ private slots:
         QTest::mouseClick(window,Qt::LeftButton,Qt::NoModifier,tabCenter);
         QTRY_COMPARE(settings->property("page").toInt(),1);
         auto mode=root->findChild<QQuickItem *>("captureMode");
+        auto duration=root->findChild<QQuickItem *>("taskMinutes");
+        QVERIFY(duration && duration->isVisible());
+        QCOMPARE(duration->property("value").toInt(),15);
+        duration->setProperty("value",42);
         QVERIFY(mode && mode->isVisible());
         QCOMPARE(mode->property("currentIndex").toInt(),0);
         mode->setProperty("currentIndex",1);
@@ -106,6 +110,8 @@ private slots:
         url->setProperty("text", QStringLiteral("http://127.0.0.1:%1/api/chat").arg(server.serverPort()));
         auto save = root->findChild<QObject *>("save");
         QVERIFY(save && QMetaObject::invokeMethod(save,"clicked"));
+        QCOMPARE(session.preferences()->profile().taskMinutes,42);
+        QCOMPARE(Preferences().taskMinutes(),42);
         QVERIFY(!session.preferences()->profile().liveScreen);
         QVERIFY(!session.preferences()->profile().controlHints);
         QVERIFY(!session.preferences()->profile().verifyClicks);

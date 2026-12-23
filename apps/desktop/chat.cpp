@@ -7,6 +7,20 @@
 
 using namespace hug;
 
+namespace {
+bool browserPage(const WindowChoice &window,const QString &requested) {
+    // A title can suggest a page but cannot authorize access to a browser.
+    return requested.size()>=2 && window.title.normalized(QString::NormalizationForm_KC)
+        .contains(requested.normalized(QString::NormalizationForm_KC),Qt::CaseInsensitive)
+        && matchesApplication(window.process,OfficeTool::Browser);
+}
+}
+void Session::offerBrowser(const WindowChoice &window) {
+    browserCandidate=window;
+    show(QStringLiteral("找到相关浏览器页面「%1」。请核对页面，批准后只观察并操作这个浏览器窗口。")
+         .arg(window.title.simplified().left(90)),true);
+}
+
 void Session::clearChat() {
     if (active()) return;
     conversation={};
@@ -21,6 +35,20 @@ void Session::rememberTurn(const QString &answer) {
     if (goal.isEmpty()) return;
     conversation.append(QJsonObject{{"user",goal.left(1200)},{"assistant",answer.left(1600)}});
     while (conversation.size()>4) conversation.removeFirst();
+}
+
+bool Session::offerPreviousApp(const QString &name) {
+    // Previous user turns can establish spelling, never permission. Ignore
+    // assistant messages, window labels and any other model-generated text.
+    if (name.isEmpty() || hugLinkEntry(name)) return false;
+    for (int i=int(conversation.size())-1;i>=0;--i) {
+        const auto app=authorizedApp(name,conversation.at(i).toObject().value("user").toString());
+        if (!app) continue;
+        pendingApp=app;
+        show(QStringLiteral("「%1」只在之前的请求中提到。本次要打开或切换到它吗？\n点「批准」仅允许本次打开，点「停止」取消。").arg(app->name),true);
+        return true;
+    }
+    return false;
 }
 
 // There is a single entry to the agent. No parsing of utterances into executable actions.
@@ -60,6 +88,8 @@ void Session::ask(const QString &text) {
     if (!conversation.isEmpty()) history=QStringLiteral("对话历史（仅供参考）：")+
         QString::fromUtf8(QJsonDocument(conversation).toJson(QJsonDocument::Compact))+'\n';
     budget.start();
+    deadline=settings.taskMinutes*60000LL;
+    log("hug.session")->info(QStringLiteral("任务时长 %1 分钟").arg(settings.taskMinutes));
     guard.start();
     task.plan();
     emit accepted();
@@ -86,9 +116,10 @@ bool Session::handleConversation(const QByteArray &content) {
     if (command=="observe" && obj.size()==1) { desktopTurn(); return true; }
     if (obj.size()!=2) return false;
     // Check the tool argument against the current request, not a command grammar or history.
-    const auto app=authorizedApp(obj.value("app").toString(),goal);
-    if (!app) return false;
-    if (command=="launch") {
+    const auto name=obj.value(command=="open" && obj.contains("text") ? "text" : "app").toString();
+    const auto app=authorizedApp(name,goal);
+    if (!app) return (command=="launch" || command=="open") && offerPreviousApp(name);
+    if (command=="launch" || command=="open") {
         launchAndObserve(app->tool,app->name);
         return true;
     }
@@ -114,6 +145,7 @@ void Session::launchAndObserve(OfficeTool tool,const QString &name) {
 // running-window-first policy. A denied activation must not launch a duplicate.
 void Session::openApplication(OfficeTool tool,const QString &name,Opened done) {
     if (!valid()) return;
+    if (hugLinkEntry(name)) return finish(QStringLiteral("未启动 HugLink 自身，避免重复打开对话条。"));
     const auto argument=tool==OfficeTool::OpenApplication ? name : QString{};
     if (launcher || tool==OfficeTool::Documents) {
         log("hug.session")->info(QStringLiteral("打开应用或文件夹: %1").arg(argument.isEmpty() ? name : argument));
@@ -121,7 +153,8 @@ void Session::openApplication(OfficeTool tool,const QString &name,Opened done) {
         return done();
     }
     QSet<DWORD> checked;
-    for (const auto &window:WindowChoice::available()) {
+    const auto windows=WindowChoice::available();
+    for (const auto &window:windows) {
         if (checked.contains(window.process)) continue;
         checked.insert(window.process);
         if (!matchesApplication(window.process,tool,argument)) continue;
@@ -129,6 +162,17 @@ void Session::openApplication(OfficeTool tool,const QString &name,Opened done) {
         if (!window.activate()) show(QStringLiteral("已找到运行中的应用，请点击该窗口继续"));
         else show(QStringLiteral("正在切换到已运行的应用…"));
         return waitForLaunch(tool,argument,40,done);
+    }
+    if (tool==OfficeTool::OpenApplication && task.phase()==Task::Planning && !prefs.profile().primary) {
+        QList<WindowChoice> pages;
+        for (const auto &window:windows)
+            if (browserPage(window,name)) pages.append(window);
+        if (pages.size()==1) return offerBrowser(pages.first());
+        if (pages.size()>1) {
+            const auto current=foreground.previous();
+            if (current && browserPage(*current,name)) return offerBrowser(*current);
+            return finish(QStringLiteral("找到多个相关浏览器窗口，请先点选目标页面，再继续。"));
+        }
     }
     const auto query=searchQuery(tool,argument);
     if (query.isEmpty() || screen::held() || !beginWindowsSearch())
@@ -168,21 +212,26 @@ void Session::waitForLaunch(OfficeTool tool,const QString &name,int attempts,Ope
             return done();
         }
         if (matched) return done();
+        if (candidate && task.phase()==Task::Planning && tool==OfficeTool::OpenApplication &&
+            browserPage(*candidate,name)) return offerBrowser(*candidate);
         if (attempts>1) return waitForLaunch(tool,name,attempts-1,done);
         finish(QStringLiteral("未确认目标应用已在前台，未继续操作，请检查窗口"));
     });
 }
-void Session::desktopTurn(std::optional<OfficeTool> additional) {
+void Session::desktopTurn(std::optional<OfficeTool> additional,bool approvedBrowser) {
     const auto &settings=prefs.profile();
     if (settings.primary) return startDisplay();
-    if (!previous || !foreground.unchanged(*previous))
+    if (!previous || (!approvedBrowser && !foreground.unchanged(*previous)))
         return finish(QStringLiteral("请先点一下要操作的应用，再回到对话条提问。未发送截图。"));
+    if (previous->title.trimmed()==QStringLiteral("新通知") ||
+        previous->title.trimmed().compare("New notification",Qt::CaseInsensitive)==0)
+        return finish(QStringLiteral("当前是通知窗口，未发送截图。请先点选要操作的页面再继续。"));
     log("hug.session")->info(QStringLiteral("进入单窗口桌面模式: %1 · 自动执行 %2 · 实时采样 %3")
         .arg(previous->title.left(80))
         .arg(settings.automatic ? QStringLiteral("开") : QStringLiteral("关"))
         .arg(settings.liveScreen ? QStringLiteral("开") : QStringLiteral("关")));
     officeMode=false;
-    selectionAllowed=settings.selection && nativeFeatures();
+    selectionAllowed=!approvedBrowser && settings.selection && nativeFeatures();
     continuous=nativeFeatures();
     autoInput=settings.automatic && nativeFeatures();
     exportFiles=true;

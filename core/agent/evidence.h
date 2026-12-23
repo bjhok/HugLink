@@ -18,6 +18,31 @@ struct Control {
     bool transientBlock = false;
     QString reason; // Why a temporary block was reported; logged for diagnosis, never sent to the model.
     QRect screenBounds; // Physical UIA bounds of the exact peer under the pointer.
+    QStringList ancestors; // Local UIA parent chain. Geometry alone cannot establish ancestry.
+    QRect parentBounds;
+    bool keyboardFocusable=false;
+    // Hover can expose the editor behind a text peer. Neither a shared
+    // rectangle nor a shared document establishes that these are one field.
+    bool revealsEditor(const Control &after,QPoint point) const {
+        if (blocked || after.blocked || id.isEmpty() || after.id.isEmpty() || id==after.id ||
+            role!="text" || ancestors.isEmpty() || ancestors.first().isEmpty() ||
+            (after.role!="edit" && !(after.role=="control" && after.keyboardFocusable)) ||
+            !after.label.isEmpty() || after.selected || after.toggle ||
+            (after.value && !after.value->isEmpty()) || !screenBounds.contains(point) ||
+            !after.screenBounds.contains(screenBounds)) return false;
+        const auto &parent=ancestors.first();
+        if (parent==after.id) return true;
+        return !after.ancestors.isEmpty() && parent==after.ancestors.first() &&
+               parentBounds.contains(after.screenBounds) &&
+               parentBounds.width()<=2*after.screenBounds.width() &&
+               parentBounds.height()<=3*after.screenBounds.height();
+    }
+    bool childOf(const QString &parent,const QString &parentLabel,QRect bounds,QPoint point) const {
+        if (blocked || id.isEmpty() || parent.isEmpty() || !ancestors.contains(parent) || screenBounds.isEmpty() ||
+            !bounds.contains(screenBounds) || !screenBounds.contains(point)) return false;
+        const auto text=label.simplified();
+        return text.isEmpty() || parentLabel.isEmpty() || parentLabel.simplified().contains(text,Qt::CaseInsensitive);
+    }
     std::optional<QPoint> clickCenter(QPoint proposed,QSize screen) const {
         // Never search for a nearby peer. Text selection, canvases and large
         // containers may have many different actions within the same peer.

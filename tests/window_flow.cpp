@@ -295,6 +295,199 @@ private slots:
         QVERIFY(events.isEmpty());
         QCOMPARE(mouse,QPoint(40,40));
     }
+    void redirectedFocusAndEditor() {
+        using namespace hug;
+        screen::reset();
+        selected=first;
+        formPage=true;
+        const auto cleanup=qScopeGuard([]{formPage=false; screen::reset();});
+        Preview preview;
+        Session s(&preview);
+        s.preferences()->choose(0);
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false,true,true));
+        s.ask("Fill out the inventory form");
+        respond(R"({"steps":[{"action":"click","id":101,"target":"edit"}]})","sharing an immediate parent");
+        respond(R"({"steps":[{"action":"type","text":"wrong"}]})","focus: current id 203");
+        respond(R"({"steps":[{"action":"click","x":250,"y":752}]})",QStringLiteral("实际焦点在另一个输入框").toUtf8());
+        respond(R"({"steps":[{"action":"type","text":"OK","screenshotId":"s4"}]})","focus: current id 403");
+        respond("checked",QStringLiteral("已提交").toUtf8());
+        QTRY_VERIFY(!s.active());
+        QCOMPARE(screen::events.size(),4);
+        QCOMPARE(screen::events.at(1).point,QPoint(300,601));
+        QCOMPARE(screen::value,"OK");
+    }
+    void boundControlVeto() {
+        using namespace hug;
+        screen::reset();
+        selected=first;
+        adjacentButtons=true;
+        const auto cleanup=qScopeGuard([]{adjacentButtons=false; screen::reset();});
+        screen::pointLabel="Jump";
+        screen::clickable=false;
+        Preview preview;
+        Session s(&preview);
+        s.preferences()->choose(0);
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false,true,true,false,1,true,true));
+        s.ask("Stay on this item");
+        respond(R"({"steps":[{"action":"click","id":101}]})","Screenshot s1");
+        verifyPoint(R"({"on_target":false})");
+        respond("stopped",QStringLiteral("落点复核未通过").toUtf8());
+        QTRY_VERIFY(!s.active());
+        QVERIFY(screen::events.isEmpty() && screen::pathPoints.isEmpty());
+    }
+    void followUpApproval() {
+        using namespace hug;
+        screen::reset();
+        int launches=0;
+        Preview preview;
+        Session s(&preview,{},[&](OfficeTool,const QString &name){++launches;return name=="SampleApp";});
+        s.preferences()->choose(0);
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false,true,false));
+        s.ask("Check SampleApp");
+        respond(R"({"action":"answer","text":"ready"})","SampleApp",false);
+        QTRY_VERIFY(!s.active());
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false,true,true));
+        s.ask("continue the last task");
+        respond(R"({"steps":[{"action":"open","text":"SampleApp"}]})","continue the last task");
+        QTRY_VERIFY(s.awaitingApproval());
+        QVERIFY(s.status().contains("SampleApp"));
+        QCOMPARE(launches,0);
+        QTest::qWait(480);
+        s.confirm();
+        respond("checked","SampleApp");
+        QTRY_VERIFY(!s.active());
+        QCOMPARE(launches,1);
+        QVERIFY(s.preferences()->save(url,"another-model",true,true,false,false,false,true,true));
+        s.ask("check again");
+        respond(R"({"steps":[{"action":"open","text":"SampleApp"}]})","check again");
+        respond("stopped",QStringLiteral("未启动").toUtf8());
+        QTRY_VERIFY(!s.active());
+        QCOMPARE(launches,1);
+        QVERIFY(screen::events.isEmpty());
+    }
+    void temporaryObstruction() {
+        using namespace hug;
+        selected=first;
+        pointerActions.clear();
+        const auto cleanup=qScopeGuard([]{coveredChecks=0; pointerActions.clear();});
+        Preview preview;
+        Session s(&preview);
+        s.preferences()->choose(0);
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false));
+        for (int count:{3,100}) {
+            coveredChecks=count;
+            s.ask("inspect this page");
+            respond(R"({"action":"observe"})","latest_user_request",false);
+            respond(R"({"action":"scroll","x":500,"y":500,"dy":2})","inspect this page");
+            if (count==3) {
+                respond(R"({"action":"answer","text":"checked"})",QStringLiteral("遮挡已消失").toUtf8());
+                QTRY_VERIFY(!s.active());
+            } else {
+                QTRY_VERIFY(s.paused());
+                QVERIFY(s.status().contains(QStringLiteral("仍被遮挡")));
+                s.cancel();
+            }
+            QVERIFY(pointerActions.isEmpty());
+        }
+    }
+    void sameDocumentNavigation() {
+        using namespace hug;
+        selected=first;
+        const auto cleanup=qScopeGuard([]{browserTitle.clear(); documentId="doc"; pointerActions.clear();});
+        Preview preview;
+        Session s(&preview);
+        s.preferences()->choose(0);
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false));
+        for (bool changed:{false,true}) {
+            pointerActions.clear();
+            browserTitle="Article - Edge";
+            s.ask("inspect this article");
+            respond(R"({"action":"observe"})","latest_user_request",false);
+            respond(R"({"action":"click","x":500,"y":500})","inspect this article");
+            QTRY_COMPARE(pointerActions.size(),1);
+            browserTitle="Updated - Edge";
+            if (changed) documentId="another";
+            if (changed) {
+                QTRY_VERIFY(s.paused());
+                QVERIFY(!server.hasPendingConnections());
+                QVERIFY(s.status().contains(QStringLiteral("未发图")));
+                s.cancel();
+            } else {
+                respond(R"({"action":"answer","text":"checked"})","Updated - Edge");
+                QTRY_VERIFY(!s.active());
+            }
+            QCOMPARE(pointerActions.size(),1);
+        }
+    }
+    void browserPageConsent() {
+        hug::screen::reset();
+        hug::browserTitle="ExamplePortal - Search - Microsoft Edge";
+        const auto reset=qScopeGuard([]{hug::browserTitle.clear();});
+        hug::searches=0;
+        Preview preview;
+        Session s(&preview);
+        s.preferences()->choose(0);
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false));
+        s.ask("open ExamplePortal");
+        respond(R"({"action":"launch","app":"ExamplePortal"})","launch",false);
+        QTRY_VERIFY(s.awaitingApproval());
+        QVERIFY(s.status().contains("Microsoft Edge") && !server.hasPendingConnections());
+        QCOMPARE(hug::searches,0);
+        QTest::qWait(500);
+        s.confirm();
+        respond(R"({"action":"answer","text":"done"})","open ExamplePortal");
+        QTRY_VERIFY(!s.active());
+        QCOMPARE(s.status(),"done");
+        QCOMPARE(hug::grants,0);
+    }
+    void timeLimitResume() {
+        using namespace hug::screen;
+        reset();
+        Preview preview;
+        Session s(&preview);
+        s.preferences()->choose(0);
+        for (bool primary:{true,false}) {
+            QVERIFY(s.preferences()->save(url,"test",true,false,false,false,false,primary,primary,false,1,false,false,27));
+            s.ask("review this");
+            if (!primary) respond(R"({"action":"observe"})","latest_user_request",false);
+            QTRY_VERIFY(server.hasPendingConnections());
+            auto socket=server.nextPendingConnection();
+            QTRY_VERIFY(socket->bytesAvailable()>0);
+            QVERIFY(QMetaObject::invokeMethod(&s,"pauseForTimeout"));
+            QVERIFY(s.paused() && s.status().contains("27"));
+            QTRY_COMPARE(socket->state(),QAbstractSocket::UnconnectedState);
+            s.resume();
+            respond(primary?"verified":R"({"action":"answer","text":"verified"})","review this");
+            QTRY_VERIFY(!s.active());
+            QCOMPARE(s.status(),"verified");
+            QVERIFY(events.isEmpty());
+        }
+    }
+    void avoidOwnEntryAndCycles() {
+        using namespace hug::screen;
+        reset();
+        Preview preview;
+        Session s(&preview);
+        s.preferences()->choose(0);
+        QVERIFY(s.preferences()->save(url,"test",true,true,false,false,false,true,true));
+        s.ask("check progress");
+        pointLabel="HugLink";
+        const auto a=R"({"steps":[{"action":"click","x":150,"y":200}]})";
+        const auto b=R"({"steps":[{"action":"click","x":300,"y":400}]})";
+        respond(a,"Screenshot s1");
+        QTRY_VERIFY(server.hasPendingConnections());
+        QVERIFY(events.isEmpty() && pathPoints.isEmpty());
+        pointLabel.clear();
+        respond(R"({"progress":{"current":"item 3"},"steps":[{"action":"click","x":150,"y":200}]})",QStringLiteral("自身入口").toUtf8());
+        respond(b,"item 3");
+        respond(a,"item 3");
+        respond(b,"item 3");
+        respond(a,"item 3");
+        respond("blocked",QStringLiteral("已阻止重复循环").toUtf8());
+        QTRY_VERIFY(!s.active());
+        QCOMPARE(events.size(),4);
+        reset();
+    }
     void runningOrSearch() {
         using namespace hug;
         screen::reset();
@@ -966,7 +1159,14 @@ private slots:
         respond(R"({"steps":[{"action":"press","text":"ctrl+f"}]})","Check account settings");
         QTRY_VERIFY(server.hasPendingConnections());
         auto socket=server.nextPendingConnection();
-        QTRY_VERIFY(socket->bytesAvailable()>0);
+        // Closing with unread upload data can reset the connection and turn
+        // the simulated 429 into a transport retry on Windows.
+        auto completeRequest=[&]{
+            const auto bytes=socket->peek(512*1024);
+            const auto split=bytes.indexOf("\r\n\r\n");
+            return split>=0 && QJsonDocument::fromJson(bytes.mid(split+4)).isObject();
+        };
+        QTRY_VERIFY(completeRequest());
         socket->readAll();
         socket->write("HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         socket->disconnectFromHost();

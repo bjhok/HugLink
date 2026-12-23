@@ -192,7 +192,7 @@ ApplicationWindow {
                     id: send; objectName: "send"; primary: true
                     visible: !session.active || root.needsUser
                     implicitWidth: root.needsUser ? 64 : 38; implicitHeight: 38
-                    hint: session.paused ? "继续观察主屏" : session.awaitingApproval ? "批准本次操作" : "发送 (Enter)"; Accessible.name: hint
+                    hint: session.paused ? "继续当前任务" : session.awaitingApproval ? "批准本次操作" : "发送 (Enter)"; Accessible.name: hint
                     onClicked: session.paused ? session.resume() : session.awaitingApproval ? session.confirm() : session.ask(intent.text)
                     contentItem: Item {
                         Item {
@@ -419,7 +419,7 @@ ApplicationWindow {
                         Option {
                             id: verifyClicks; objectName: "verifyClicks"; visible: captureMode.visible; checked: prefs.verifyClicks
                             text: "额外模型落点复核"
-                            detail: "默认在本地检查窗口、控件和画面变化。开启后，完全访问下未绑定控件的点击还会发图给模型复核，未通过就重新观察。"
+                            detail: "开启后，完全访问下每次主屏点击（包括按控件编号点击）都会额外发图核对任务和落点，未通过就重新观察。"
                         }
                         Heading { visible: captureMode.visible; text: "主屏指针速度" }
                         Picker {
@@ -438,6 +438,16 @@ ApplicationWindow {
                             currentIndex: prefs.accessMode; Accessible.name: "执行方式"
                         }
                         Hint { text: accessMode.currentIndex === 0 ? "每项操作都需要你先批准。" : "模型无需逐项批准即可操作电脑。可随时点击停止。" }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Heading { text: "任务时长（分钟）" }
+                            SpinBox {
+                                id: taskMinutes; objectName: "taskMinutes"; Accessible.name: "任务时长（分钟）"
+                                from: 1; to: 1440; editable: true; value: prefs.taskMinutes
+                                Layout.preferredWidth: 140
+                            }
+                        }
+                        Hint { text: "默认 15 分钟，可设 1～1440 分钟。到时暂停，点「继续」可再运行同样时长。手动暂停不计时。" }
                         Option {
                             id: selection; enabled: desktop.checked; visible: session.nativeFeatures; checked: prefs.selection
                             text: "允许发送 Microsoft Office 选区"; detail: "选区可能包含屏幕以外的文字或单元格。"
@@ -466,7 +476,7 @@ ApplicationWindow {
                 ActionButton { text: "取消"; tint: root.muted; onClicked: root.back() }
                 ActionButton {
                     objectName: "save"; text: "保存更改"; primary: true; implicitWidth: 104
-                    onClicked: if (prefs.save(url.text,modelId.text,desktop.checked,accessMode.currentIndex===1,openFiles.checked,gpu.checked,selection.checked,primary.checked,firstFrame.checked,captureMode.currentIndex===1,pointerSpeed.currentIndex,controlHints.checked,verifyClicks.checked)) root.back()
+                    onClicked: if (prefs.save(url.text,modelId.text,desktop.checked,accessMode.currentIndex===1,openFiles.checked,gpu.checked,selection.checked,primary.checked,firstFrame.checked,captureMode.currentIndex===1,pointerSpeed.currentIndex,controlHints.checked,verifyClicks.checked,taskMinutes.value)) root.back()
                 }
             }
         }

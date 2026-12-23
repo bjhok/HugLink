@@ -23,6 +23,12 @@ public:
         return a.size()==QSize(160,90) && a.size()==b.size() && a.format()==QImage::Format_RGB32 &&
                b.format()==a.format() && !changed(a,b).visible();
     }
+    // Used only for detecting longer repeating paths. Ignore a small animated
+    // badge or clock, never relax the checks immediately before actual input.
+    static bool nearlySamePage(const QImage &a,const QImage &b) {
+        return a.size()==QSize(160,90) && a.size()==b.size() && a.format()==QImage::Format_RGB32 &&
+               b.format()==a.format() && changed(a,b).total<120;
+    }
     struct Change { bool settled=false; bool major=false; };
     Change accept(const QImage &sample) {
         if (anchor.isNull() || sample.size()!=anchor.size() || sample.format()!=QImage::Format_RGB32) {

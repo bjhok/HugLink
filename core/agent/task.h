@@ -16,6 +16,8 @@ public:
     }
     void plan() { stop(); repairs = 0; state = Planning; }
     int repairCount() const { return repairs; }
+    // Includes alternating error types. Only committed input resets this budget.
+    bool recoveryExhausted() const { return repairs>=12; }
     // Re-read the UI after a rejected action. Slow down repeated failures
     // without treating the number of failures as permission to stop or click.
     int recoveryDelayMs() const {

@@ -28,6 +28,8 @@ struct Target {
     void release() const;
     QImage capture() const;
     mutable QString inputError;
+    mutable bool occluded=false;
+    bool uncovered(const Action &action) const;
     bool submit(const Action &action) const;
 };
 }

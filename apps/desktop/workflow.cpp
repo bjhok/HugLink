@@ -17,6 +17,8 @@ void Session::releaseSource() {
 }
 
 void Session::switchTo(int index) {
+    clickedDocument.clear();
+    requiredDocument.clear();
     if (index < 0 || index >= scope.size() || !scope[index].matches())
         return finish(QStringLiteral("目标窗口已关闭或更换，已停止"));
     if (target) {
@@ -92,6 +94,7 @@ void Session::route(Action action, quint64 id) {
         if (!node || !node->clickable()) return replan(QStringLiteral("目标控件不可见或不可用，请重新查找"));
         windowNode=*node;
         action = {Kind::Click, node->bounds.center()};
+        action.targetLabel=node->name.left(64);
     }
     query.clear();
     prepareAction(action, id);
@@ -99,10 +102,13 @@ void Session::route(Action action, quint64 id) {
 
 void Session::replan(const QString &reason) {
     if (!valid()) return;
+    progress.lastFailure=reason;
     log("hug.session")->warn(QStringLiteral("重新规划: %1").arg(reason.simplified().left(300)));
     const bool recover=autoInput && !office();
     if (!task.repair(task.ticket(),recover))
         return finish(QStringLiteral("已停止：") + reason);
+    if (recover && task.recoveryExhausted())
+        return pauseDisplay(QStringLiteral("连续 %1 次重新规划仍未提交有效操作，已暂停。请核对目标后继续。\n").arg(task.repairCount())+reason);
     history += QStringLiteral("失败：") + reason + '\n';
     images->image = {};
     patch = {};

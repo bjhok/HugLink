@@ -13,7 +13,13 @@ Object message(const QString &role, const QString &text) { return {{"role",role}
 Object function(const QString &name,const QString &description,const Object &properties) {
     const Object step{{"type","object"},{"required",Array{"action"}},{"properties",properties},{"additionalProperties",false}};
     const Object steps{{"type","array"},{"minItems",1},{"items",step}};
-    const Object parameters{{"type","object"},{"required",Array{"steps"}},{"properties",Object{{"steps",steps}}},{"additionalProperties",false}};
+    Object fields{{"steps",steps}};
+    if (name=="desktop") {
+        const Object note{{"type","string"},{"maxLength",400}};
+        fields["progress"]=Object{{"type","object"},{"additionalProperties",false},
+            {"properties",Object{{"completed",note},{"current",note},{"remaining",note}}}};
+    }
+    const Object parameters{{"type","object"},{"required",Array{"steps"}},{"properties",fields},{"additionalProperties",false}};
     return {{"type","function"},{"function",Object{{"name",name},{"description",description},{"parameters",parameters}}}};
 }
 const Array &tools() {
@@ -27,14 +33,15 @@ const Array &tools() {
     static const Array definitions{
         function("desktop", "Perform ordered Windows actions. For a listed control prefer click with id alone; for an unchecked option use choose with id alone. IDs expire on every observation and work in both the full and magnified view. For other pointer actions use x,y, toX,toY also for drag. "
                  "Coordinates: without screenshotId x,y are normalized 0..1000 per axis. With screenshotId use pixels of the current JPEG as stated in the observation (0..width-1, 0..height-1). inspect alone with x,y (normalized, or with screenshotId local pixels) requests a fresh magnified detail centered there; inspect also works inside a magnified view. scroll dy is wheel ticks, positive down. "
-                 "For a listed edit field use click with id alone. For a visual click supply separate integer x and y fields, omit target. Optional target must be the exact listed label, never a description or coordinates. Full-view hint coordinates are normalized: omit screenshotId when copying them. Click moves automatically. Do not precede it with move. "
-                 "press text is a shortcut like primary+f, tab, enter. type text is printable, single-line. "
+                 "For a listed edit field use click with id alone. Verify its role in context and use current keyboard focus to avoid repeated clicks. For a visual click supply separate integer x and y fields, omit target. Optional target must be the exact listed label, never a description or coordinates. Full-view hint coordinates are normalized: omit screenshotId when copying them. Click moves automatically. Do not precede it with move. "
+                 "scroll requires x,y over the scrollable area and dy in -10..-1 or 1..10 ticks, never pixel distances. press text is a shortcut like ctrl+f, ctrl+-, ctrl+=, tab, enter. type text is printable, single-line. "
                  "To open or switch to an app use open with text copied in the ORIGINAL language and spelling from the current user request. Never translate, abbreviate or add a product suffix. It restores a running window first, otherwise uses Windows Search. "
                  "To point things out without clicking, send a separate batch of label (x,y,text), box or line (x,y,w,h, optional text). "
                  "copy_region (x,y,w,h) alone copies a screenshot crop under the configured access policy. w,h are normalized extents. "
                  "Return one input step per screenshot. After a click check focus on the next image before typing. Use open alone or with a trailing wait. wait can only be last. Inspect the new screen after navigation.",
                  {{"action",Object{{"type","string"},{"enum",Array{"open","move","click","choose","inspect","double_click","right_click","scroll","drag","press","type","wait","box","line","label","copy_region"}}}},
                   {"id",Object{{"type","integer"},{"minimum",1}}},
+                  {"keys",Object{{"type","array"},{"items",text},{"minItems",1},{"maxItems",4}}},
                   {"x",point},{"y",point},{"w",coord},{"h",coord},{"toX",point},{"toY",point},{"text",text},{"target",text},{"screenshotId",text},
                   {"dy",Object{{"type","integer"},{"minimum",-10},{"maximum",10}}}}),
         function("document", "Only for explicit requests for new local files. Final operation. Each step has title and either word text or excel rows (rectangular, first row headers). No paths or formulas.",
@@ -56,6 +63,14 @@ DesktopTurn parseSteps(Object plan,const QString &goal,QSize size,const QList<No
             return QStringLiteral("screenshotId 无效：当前图片编号是 %1，只能使用 %1。").arg(shot.id());
         if (step.contains("id"))
             return QStringLiteral("控件编号或参数不匹配。仅使用最新提示中的 id，普通控件用 click，未选中的选项用 choose，只传 action 和 id。");
+        if (step.value("action")=="scroll")
+            return QStringLiteral("滚动必须指定可滚动区域内的 x、y 和非零整数 dy（-10 到 10 格，向下为正，不是像素）。位置不确定时请 wait。");
+        if (step.value("action")=="type")
+            return QStringLiteral("文字输入请只传 type 和单行 text，不要附加坐标、控件 id 或 target。");
+        if (step.value("action")=="press")
+            return QStringLiteral("press 每次只能发送一个合法按键组合。可用 text 或 keys 数组，二选一。不要混用坐标、多个主键或系统保留键。");
+        if (step.value("action")=="inspect" || step.contains("steps"))
+            return QStringLiteral("每个动作都应放在顶层 steps 数组中，不得嵌套。inspect 只允许单独提交。");
         if (step.value("action")=="click" && (!step.contains("x") || !step.contains("y")))
             return QStringLiteral("点击缺少坐标。请单独提供整数 x 和 y，不能将坐标写入 target。也可只传 action 和当前控件 id。");
         if (shot.detail || step.contains("screenshotId")) {
@@ -128,9 +143,13 @@ DesktopTurn parseSteps(Object plan,const QString &goal,QSize size,const QList<No
     }
     if (steps.size()==1 && steps.first().toObject().value("action")=="open") {
         const auto step=steps.first().toObject();
-        const auto app=authorizedApp(step.value(step.contains("text") ? "text" : "app").toString(),goal);
-        if (step.size()!=2 || !app)
-            return {DesktopTurn::Retry,QStringLiteral("未启动。请从本轮用户消息逐字复制应用名到 open 的 text，不要翻译、改写或附加路径。若应用已可见，直接核对画面继续。")};
+        const auto name=step.value(step.contains("text") ? "text" : "app").toString();
+        const auto app=authorizedApp(name,goal);
+        if (step.size()!=2 || !app) {
+            DesktopTurn denied{DesktopTurn::Retry,QStringLiteral("未启动。只能使用用户原文中的应用名，不可翻译、改写或附加路径。请核对当前目标，缺少名称时询问用户，不要猜测或改用其他应用。")};
+            if (step.size()==2) denied.unapprovedApp=name;
+            return denied;
+        }
         turn.type=DesktopTurn::Open;
         turn.app=app->tool;
         turn.text=app->name;
@@ -139,10 +158,6 @@ DesktopTurn parseSteps(Object plan,const QString &goal,QSize size,const QList<No
     turn.type=DesktopTurn::Input;
     for (const auto &item:steps) {
         auto step=item.toObject();
-        if (step.value("action")=="press") {
-            auto chord=step.value("text").toString();
-            if (chord.startsWith("primary+",Qt::CaseInsensitive)) step["text"]="ctrl+"+chord.mid(8);
-        }
         auto action=parseScreenStep(step,size,false,listed,shot);
         if (!action) return bad(stepError(item.toObject()));
         if (action->kind==Kind::Scroll && !action->text.isEmpty())
@@ -236,7 +251,7 @@ DesktopTurn DesktopAgent::receive(Api api,const QByteArray &response,QSize size,
     if (local ? !args.isObject() : !args.isString()) return bad;
     const auto json=local ? compact(args.toObject()) : args.toString().toUtf8();
     if (json.size()>128*1024) return bad;
-    const auto plan=QJsonDocument::fromJson(json).object();
+    auto plan=QJsonDocument::fromJson(json).object();
     log("hug.agent")->info(QStringLiteral("原生工具调用: %1 · id=%2 · 参数 %3 字节").arg(name, id.left(48)).arg(json.size()));
     messages.append(message("user",seen.isEmpty()?goal:QStringLiteral("Updated screen after the tool result.")));
     messages.append(Object{{"role","assistant"},{"content",content.isUndefined()?QJsonValue(QJsonValue::Null):content},{"tool_calls",calls}});
@@ -253,7 +268,10 @@ DesktopTurn DesktopAgent::receive(Api api,const QByteArray &response,QSize size,
         out.files=*files;
         return out;
     }
-    const auto turn=parseSteps(plan,goal,size,listed,shot);
+    const auto notes=plan.value("progress").toObject();
+    if (Progress::validPlan(notes)) plan.remove("progress");
+    auto turn=parseSteps(plan,goal,size,listed,shot);
+    if (turn.type!=DesktopTurn::Retry && turn.type!=DesktopTurn::Error) turn.progress=notes;
     if (turn.type==DesktopTurn::Retry || turn.type==DesktopTurn::Error)
         log("hug.agent")->warn(QStringLiteral("工具参数未通过校验 (%1 字节): %2")
             .arg(json.size()).arg(QString::fromUtf8(json.left(400)).simplified()));

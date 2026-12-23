@@ -87,7 +87,6 @@ private:
     struct ScreenRun {
         bool active=false, watching=false, waitAfter=false, locating=false;
         bool barExcluded=false;
-        qint64 pauseStart=0, pausedMs=0;
         std::optional<QPoint> savedBar;
         QPoint movedBar;
         std::optional<hug::DesktopAgent> agent;
@@ -144,7 +143,7 @@ private:
     void submitBatch(hug::Actions actions);
     void waitDisplay();
     void displayReply(const QByteArray &content);
-    void retryDisplay(const QString &reason);
+    void retryDisplay(const QString &reason,bool repeatedTarget=false);
     void pauseDisplay(const QString &reason);
     void waitForResume(int attempts);
     void advanceDisplay();
@@ -154,10 +153,10 @@ private:
     void movePointer(quint64 id);
     void targetChecked(quint64 id,const hug::Control &control,std::optional<QPoint> center);
     void recheckTarget(quint64 id,std::optional<QPoint> center);
-    void verifyHoveredClick(quint64 id,int retries=2,QImage prior={});
+    void verifyHoveredClick(quint64 id,int retries=2,QImage prior={},hug::Control candidate={});
     void injectDisplay();
     void displaySubmitted();
-    void desktopTurn(std::optional<hug::OfficeTool> additional = {});
+    void desktopTurn(std::optional<hug::OfficeTool> additional = {}, bool approvedBrowser=false);
     void launchAndObserve(hug::OfficeTool tool,const QString &name);
     void openDisplay(hug::OfficeTool tool,const QString &name);
     using Opened = std::function<void()>;
@@ -170,6 +169,10 @@ private:
     Preferences prefs;
     hug::Foreground foreground;
     std::optional<hug::WindowChoice> previous;
+    std::optional<hug::WindowChoice> browserCandidate;
+    std::optional<hug::RequestedApp> pendingApp;
+    bool offerPreviousApp(const QString &name);
+    void offerBrowser(const hug::WindowChoice &window);
     QJsonArray conversation;
     bool eventFilter(QObject *object, QEvent *event) override;
     bool launch(hug::OfficeTool tool, const QString &argument = {});
@@ -203,6 +206,10 @@ private:
     void execute(quint64 id);
     void prepareAction(const hug::Action &action, quint64 id);
     void checkBefore();
+    void waitForClearance(quint64 id,hug::Action point,int attempts=10);
+    QString clickedDocument,requiredDocument;
+    qint64 navigationUntil=0;
+    void refreshDocument(quint64 id);
     void checkAfter(quint64 id);
     void nextRound(std::optional<hug::Control> expected = {});
     hug::Control observed, baseline;
@@ -234,5 +241,8 @@ private:
     QNetworkReply *reply{};
     QTimer guard;
     QElapsedTimer budget, shown;
+    qint64 deadline=0, pauseStart=0;
+    int nextPlanStep=-1;
+    Q_SLOT void pauseForTimeout();
     bool capturing = false;
 };

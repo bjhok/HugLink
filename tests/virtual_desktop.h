@@ -23,7 +23,11 @@ bool submitSearch(HWND window) {
     if (window!=searchForeground()) return false;
     ++confirmations; selected=first; return true;
 }
+static QString browserTitle;
+static int coveredChecks=0;
+static QString documentId="doc";
 bool matchesApplication(DWORD pid,OfficeTool tool,const QString &name) {
+    if (tool==OfficeTool::Browser && pid==1) return !browserTitle.isEmpty();
     return (pid==2 && tool==OfficeTool::OpenExcel) || (pid==1 && confirmations && name=="微信");
 }
 Foreground::Foreground() = default;
@@ -34,18 +38,25 @@ std::optional<WindowChoice> Foreground::current() const {
 }
 bool Foreground::unchanged(const WindowChoice &) const { return true; }
 
-QList<WindowChoice> WindowChoice::available() { return {{first,1,"Browser"},{second,2,"Workbook"}}; }
+QList<WindowChoice> WindowChoice::available() { return {{first,1,browserTitle.isEmpty()?QString("Browser"):browserTitle},{second,2,"Workbook"}}; }
 bool WindowChoice::pin() { ++grants; marker = "test"; return true; }
 void WindowChoice::unpin() { --grants; marker.clear(); }
-bool WindowChoice::matches() const { return marker == "test"; }
+bool WindowChoice::matches() const { return marker=="test" || (handle==first && !browserTitle.isEmpty() && title==browserTitle); }
 bool WindowChoice::activate() const { selected = handle; return marker.isEmpty() || matches(); }
 std::optional<Target> Target::bind(HWND expected) {
     if (selected.load()!=expected || (delayed>0 && delayed--)) return {};
     const auto handle = selected.load();
-    return Target{handle,handle,1,{0,0,320,200},handle==first?"Browser":"Workbook"};
+    return Target{handle,handle,1,{0,0,320,200},handle==first ? (browserTitle.isEmpty()?QString("Browser"):browserTitle) : QString("Workbook")};
 }
 void Target::release() const {}
-bool Target::current(bool) const { return selected.load() == window; }
+bool Target::current(bool strict) const {
+    return selected.load()==window && (!strict || window!=first || browserTitle.isEmpty() || title==browserTitle);
+}
+bool Target::uncovered(const Action &) const {
+    if (coveredChecks<=0) return true;
+    --coveredChecks;
+    return false;
+}
 QImage Target::capture() const {
     ++captures;
     QImage image(area.size(), QImage::Format_RGB32);
@@ -71,7 +82,12 @@ static bool optionsPage=false;
 static std::atomic<int> checkedMask=0;
 static const QRect choices[]={{50,50,25,25},{50,110,25,25}};
 static bool editHint=false;
+static bool formPage=false;
 Tree readTree(const Target &) {
+    if (formPage) return {{{1,"part","edit","","","",{100,100,81,31},true,true},
+        {2,"hint","text","Location","","",{220,592,190,20},true,true},
+        {2,"next","button","Next","","",{450,640,80,30},true,true},
+        {2,"location","edit","","","",{200,585,335,35},true,true}}};
     if (editHint) return {{{0,"editor","edit","","","",{100,100,81,31},true,true}}};
     if (optionsPage) {
         Tree tree;
@@ -82,7 +98,7 @@ Tree readTree(const Target &) {
     }
     if (adjacentButtons) return {{{0,"editor","button","Jump","","",{100,100,81,31},true,true},
                                   {0,"other","button","Remove","","",{181,100,81,31},true,true}}};
-    return {{{0,"doc","document","Budget","sheet","",{0,0,320,200},true,true}}};
+    return {{{0,documentId,"document","Budget","sheet","",{0,0,320,200},true,true}}};
 }
 }
 
@@ -114,6 +130,17 @@ static QRect hoverBaseBounds, hoverChildBounds;
 static int fullShots{};
 static int afterWrite{};
 Control inspectPoint(Identity,QPoint p) {
+    if (formPage) {
+        if (p.y()<200) return {"part","edit"};
+        Control editor{"location","edit",false,false,QString{}};
+        editor.screenBounds={200,585,335,35};
+        if (mouse==p) return editor;
+        Control hint{"hint","text"};
+        hint.label="Location";
+        hint.screenBounds={220,592,190,20};
+        hint.ancestors={"location"};
+        return hint;
+    }
     if (optionsPage) for (int i=0;i<2;++i) if (choices[i].contains(p)) {
         Control c{QString::number(i),"checkbox"};
         c.toggle=bool(checkedMask.load() & (1<<i));
@@ -125,6 +152,7 @@ Control inspectPoint(Identity,QPoint p) {
             Control c{"child",hoverChildRole,false,false};
             c.label=pointLabel;
             c.screenBounds=hoverChildBounds;
+            c.ancestors.append("doc");
             return c;
         }
         Control c{"doc","document",false,true};
@@ -152,6 +180,7 @@ Identity focus() { return active; }
 bool canScroll(Identity origin,Identity destination) { return origin==active && origin.window==destination.window; }
 Identity hit(QPoint pt) { return pt.x()>600 ? Identity{second,second,2}:Identity{first,first,1}; }
 Control inspectFocus(Identity target) {
+    if (formPage && !events.isEmpty()) return {"location","edit",false,true,value};
     if (blockFocusOnRead>0 && --blockFocusOnRead==0) return Control::unavailable();
     if (sample && target.window!=second) return {"background","pane",false,true};
     return {"editor","edit",secret,true,value}; }

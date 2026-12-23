@@ -6,6 +6,27 @@
 #include <QJsonObject>
 
 namespace hug {
+QString Tree::relationships(const QList<Node> &listed,const QString &focus) {
+    // Use only references already visible in this observation. Never send
+    // a runtime id, hidden label, field value or off-crop sibling.
+    QJsonArray groups;
+    QList<int> visited;
+    QString hint;
+    for (const auto &node:listed) {
+        if (!node.reference) continue;
+        if (!focus.isEmpty() && node.runtime==focus)
+            hint=QStringLiteral(" Keyboard focus: current id %1.").arg(node.reference);
+        if (!node.parent || node.role!="edit" || visited.contains(node.parent)) continue;
+        visited.append(node.parent);
+        QJsonArray peers;
+        for (const auto &other:listed)
+            if (other.reference && other.parent==node.parent) peers.append(other.reference);
+        if (peers.size()>1 && peers.size()<=12) groups.append(peers);
+    }
+    if (!groups.isEmpty()) hint+=QStringLiteral(" IDs sharing an immediate parent (grouping only, verify visually): ")+
+        QString::fromUtf8(QJsonDocument(groups).toJson(QJsonDocument::Compact));
+    return hint;
+}
 QList<int> Tree::search(const QString &query) const {
     QList<int> exact, partial;
     for (int i=0; i<nodes.size(); ++i) {
@@ -67,7 +88,7 @@ QString Tree::screenHints(QPoint origin,QSize screen,const std::function<bool(QP
         if (rows.size()+options.size()>=48 || inspected>=128) break;
         if (tier(node)!=pass) continue;
         // Editors expose geometry and an ephemeral ID only. Never include their contents.
-        if (!node.clickable()) continue;
+        if (!node.clickable() || hugLinkEntry(node.name)) continue;
         if (node.role=="edit") {
             if (frame<=0 || !node.name.isEmpty()) continue;
         } else if (node.name.size()>96 || node.name.trimmed().isEmpty() || sensitive.match(node.name).hasMatch()) continue;

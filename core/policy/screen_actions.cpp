@@ -32,6 +32,10 @@ std::optional<Action> parseScreenStep(QJsonObject step,QSize size,bool pixels,co
     const auto label=rawLabel.simplified();
     if (!target.isUndefined() && (label.isEmpty() || rawLabel.size()>96 || !validInputText(rawLabel))) return {};
     const bool local=step.contains("screenshotId");
+    if (local && !shot.detail && (step.value("action")=="press" || step.value("action")=="type")) {
+        if (!target.isUndefined() || pixels || shot.serial<=0 || shot.source!=size || step.take("screenshotId").toString()!=shot.id()) return {};
+        return parseAction(QJsonDocument(step).toJson(QJsonDocument::Compact),size);
+    }
     // IDs refer to the current observation in both the full and magnified view;
     // their stored bounds are physical screen pixels, so no coordinate mode is
     // needed when clicking a listed control by id.
@@ -41,7 +45,10 @@ std::optional<Action> parseScreenStep(QJsonObject step,QSize size,bool pixels,co
         if (pixels || ref<=0 || step.size()!=2) return {};
         for (const auto &n:listed) {
             if (n.reference!=ref || !n.clickable() || !QRect(QPoint{},size).contains(n.bounds)) continue;
-            if (!label.isEmpty() && label!=n.name.simplified()) return {};
+            // A redundant role is unambiguous only for a nameless editor
+            // already identified by the current frame's reference.
+            const bool editorRole=n.role=="edit" && n.name.isEmpty() && label=="edit";
+            if (!editorRole && !label.isEmpty() && label!=n.name.simplified()) return {};
             if (shot.detail && !shot.bounds.contains(n.bounds.center())) return {};
             if (n.option() ? (step.value("action")!="choose" || n.checked!=false) : step.value("action")!="click") return {};
             Action a{Kind::Click,n.bounds.center()};

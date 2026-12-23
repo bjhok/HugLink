@@ -5,6 +5,8 @@
 namespace hug {
 namespace {
 WORD virtualKey(const QString &key) {
+    if (key=="-") return VK_OEM_MINUS;
+    if (key=="=") return VK_OEM_PLUS;
     static const QHash<QString,WORD> keys{{"ctrl",VK_CONTROL},{"shift",VK_SHIFT},{"alt",VK_MENU},
         {"enter",VK_RETURN},{"tab",VK_TAB},{"escape",VK_ESCAPE},{"home",VK_HOME},{"end",VK_END},
         {"left",VK_LEFT},{"right",VK_RIGHT},{"up",VK_UP},{"down",VK_DOWN},

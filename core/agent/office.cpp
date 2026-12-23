@@ -140,7 +140,7 @@ std::optional<OfficePlan> parseOfficePlan(const QByteArray &json, const QString 
             continue;
         }
         if (action == "open" && obj.size() == 2) {
-            const auto requested = obj.value("app").toString().trimmed();
+            const auto requested = obj.value(obj.contains("app") ? "app" : "text").toString().trimmed();
             const auto tool = authorizedApp(requested,intent);
             if (!tool) return {};
             plan.append(OfficeStep{tool->tool, tool->name, {}});

@@ -1,6 +1,7 @@
 #include "action.h"
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QRegularExpression>
 #include <QHash>
 
@@ -13,9 +14,21 @@ bool validInputText(const QString &text) {
     }
     return true;
 }
+static QString modifierName(const QString &name) {
+    auto part=name.trimmed().toLower();
+    if (part.endsWith("_l") || part.endsWith("_r")) part.chop(2);
+    if (part=="primary" || part=="control") return "ctrl";
+    if (part=="ctrl" || part=="shift" || part=="alt") return part;
+    return {};
+}
 QString normalizeChord(const QString &text) {
     if (text.isEmpty() || text.size()>64) return {};
-    auto parts=text.toLower().split('+');
+    auto chord=text.toLower().trimmed();
+    const auto separator=chord.indexOf('+');
+    if (separator>0 && modifierName(chord.left(separator))=="ctrl") chord.replace(0,separator,"ctrl");
+    if (chord=="ctrl++" || chord=="ctrl+=") return "ctrl+=";
+    if (chord=="ctrl+-") return chord;
+    auto parts=chord.split('+');
     auto key=parts.takeLast().trimmed();
     static const QHash<QString,QString> aliases{
         {"return","enter"},{"esc","escape"},{"del","delete"},{"ins","insert"},{"pgdn","pagedown"},{"pgup","pageup"},
@@ -28,8 +41,7 @@ QString normalizeChord(const QString &text) {
     static const QStringList modifiers{"ctrl","alt","shift"};
     QStringList result;
     for (auto &part:parts) {
-        part=part.trimmed();
-        if (part=="control") part="ctrl";
+        part=modifierName(part);
         if (!modifiers.contains(part) || parts.count(part)>1) return {};
     }
     const bool alt=parts.contains("alt"), ctrl=parts.contains("ctrl");
@@ -70,6 +82,26 @@ std::optional<Action> parseAction(const QByteArray &json, QSize client, bool pix
         for (auto c : note) if (!c.isPrint()) return {};
     }
     if (name == "done" && obj.size() == 1) return Action{Kind::Done};
+    if (name=="press" && obj.size()==2 && obj.contains("keys")) {
+        const auto keys=obj.take("keys").toArray();
+        if (keys.isEmpty() || keys.size()>4) return {};
+        if (keys.size()==1) obj["text"]=keys.first();
+        else {
+            QStringList modifiers;
+            QString main;
+            for (const auto &item:keys) {
+                const auto part=item.toString().trimmed().toLower();
+                if (part.isEmpty() || (part.contains('+') && part!="+")) return {};
+                const auto modifier=modifierName(part);
+                if (!modifier.isEmpty()) modifiers.append(modifier);
+                else if (main.isEmpty()) main=part;
+                else return {};
+            }
+            if (main.isEmpty()) return {};
+            modifiers.append(main);
+            obj["text"]=modifiers.join('+');
+        }
+    }
     if ((name == "type" || name == "find" || name == "press") && obj.size() == 2) {
         const auto text = obj.value("text").toString();
         if (text.trimmed().isEmpty()) return {};

@@ -117,21 +117,27 @@ QImage Target::capture() const {
     return current() ? image : QImage{};
 }
 
+bool Target::uncovered(const Action &action) const {
+    if (!action.pointer()) return true;
+    const int samples=action.kind==Kind::Drag ? 48 : 0;
+    for (int i=0;i<=samples;++i) {
+        auto point=area.topLeft()+action.point;
+        if (samples) point+=(action.end-action.point)*(double(i)/samples);
+        if (GetAncestor(WindowFromPoint({point.x(),point.y()}),GA_ROOT)!=window) return false;
+    }
+    return true;
+}
 bool Target::submit(const Action &action) const {
     const QRect desktop(GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN),
                         GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
     auto events = inputSequence(action, area, desktop);
     inputError.clear();
+    occluded=false;
     auto fail = [this](const QString &message) { inputError=message; return false; };
     if (events.empty()) return fail(QStringLiteral("坐标不在客户区或按键无效"));
-    if (action.pointer()) {
-        const auto samples = action.kind == Kind::Drag ? 48 : 1;
-        for (int i=0; i<=samples; ++i) {
-            auto point = area.topLeft() + action.point;
-            if (action.kind == Kind::Drag) point += (action.end-action.point)*(double(i)/samples);
-            if (GetAncestor(WindowFromPoint({point.x(), point.y()}), GA_ROOT) != window)
-                return fail(QStringLiteral("目标位置被其他窗口遮挡，请移开遮挡后重试"));
-        }
+    if (!uncovered(action)) {
+        occluded=true;
+        return fail(QStringLiteral("目标位置被其他窗口遮挡，请移开遮挡后重试"));
     }
     for (int key : {VK_RETURN, VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_LBUTTON, VK_RBUTTON, VK_MBUTTON})
         if (GetAsyncKeyState(key) & 0x8000) return fail(QStringLiteral("请松开按键和鼠标按钮后重试"));

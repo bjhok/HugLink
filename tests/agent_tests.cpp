@@ -20,6 +20,212 @@ using namespace hug;
 class AgentTests : public QObject {
     Q_OBJECT
 private slots:
+    void recoveryBudget() {
+        Task task;
+        task.start();
+        task.selected();
+        for (int i=0;i<12;++i) {
+            QVERIFY(!task.recoveryExhausted());
+            QVERIFY(task.observe());
+            QVERIFY(task.repair(task.ticket(),true));
+        }
+        QVERIFY(task.recoveryExhausted());
+        task.pauseDisplay();
+        QVERIFY(task.resumeDisplay());
+        QVERIFY(!task.recoveryExhausted());
+        QVERIFY(task.observe());
+        QVERIFY(task.repair(task.ticket(),true));
+        QVERIFY(task.observe());
+        QVERIFY(task.propose(task.ticket(),Action{Kind::Click,{1,2}}));
+        QVERIFY(task.consume(task.ticket()));
+        task.inputSubmitted(task.ticket());
+        QCOMPARE(task.repairCount(),0);
+    }
+    void roleAndFocusEvidence() {
+        Node a{1,"private-A","edit","","","",{300,15,100,20},true,true};
+        Node b{2,"private-B","edit","","","",{3,240,150,30},true,true};
+        Node c{1,"private-C","button","Label","","",{40,50,25,25},true,true};
+        a.reference=101; b.reference=102; c.reference=103;
+        const auto context=Tree::relationships({a,b,c},b.runtime);
+        QVERIFY(context.contains("focus: current id 102") && context.contains("[101,103]"));
+        QVERIFY(!context.contains("private") && !context.contains("Label"));
+        QVERIFY(Tree::relationships({a},"unlisted").isEmpty());
+        Progress progress;
+        Control top{a.runtime,"edit"},bottom{b.runtime,"edit"};
+        const Action type{Kind::Type,{},"abc"};
+        for (int swap=0;swap<2;++swap) {
+            QVERIFY(progress.checkTarget({Kind::Click},top).isEmpty());
+            progress.clicked({Kind::Click},top);
+            QVERIFY(!progress.checkTarget(type,bottom).isEmpty());
+            QVERIFY(progress.checkTarget(type,top).isEmpty());
+            std::swap(top,bottom);
+        }
+        progress.resetView();
+        QVERIFY(progress.checkTarget(type,bottom).isEmpty());
+    }
+    void editorHover() {
+        Control before{"text-1","text"},after{"field-2","control"};
+        before.label="Arbitrary UI text";
+        before.screenBounds={80,48,70,16};
+        after.screenBounds={60,40,160,32};
+        before.ancestors={"parent"}; after.ancestors={"parent"};
+        const QPoint p(91,52);
+        before.parentBounds={60,30,180,72};
+        QVERIFY(!before.revealsEditor(after,p));
+        after.keyboardFocusable=true;
+        QVERIFY(before.revealsEditor(after,p));
+        before.parentBounds={0,0,1920,1080};
+        QVERIFY(!before.revealsEditor(after,p));
+        after.ancestors={"different"};
+        QVERIFY(!before.revealsEditor(after,p));
+        before.ancestors={after.id};
+        after.role="edit";
+        QVERIFY(before.revealsEditor(after,p));
+        after.role="button";
+        QVERIFY(!before.revealsEditor(after,p));
+        after.role="edit"; after.blocked=true;
+        QVERIFY(!before.revealsEditor(after,p));
+    }
+    void alternatingControls() {
+        Progress p;
+        QImage page(160,90,QImage::Format_RGB32);
+        Control a{"view1","tab"},b{"view2","tab"};
+        for (int i=0;i<4;++i) {
+            page.fill(i*50*0x10101);
+            const Action action{Kind::Click,{i%2?20:100,50}};
+            p.observed(page,{},Evidence::Unknown);
+            const auto &control=i%2?b:a;
+            QVERIFY(p.checkTarget(action,control).isEmpty());
+            p.clicked(action,control);
+            p.observed(page,action,Evidence::Selected);
+        }
+        QVERIFY(!p.checkTarget({Kind::Click,{100,50}},a).isEmpty());
+        QVERIFY(p.checkTarget({Kind::Click,{100,50}},Control{"unrelated","tab"}).isEmpty());
+    }
+    void interruptedCycle() {
+        Progress p;
+        QImage page(160,90,QImage::Format_RGB32);
+        page.fill(Qt::white);
+        p.observed(page,{},Evidence::Unknown);
+        Action a{Kind::Click,{1037,111}};
+        Control edit{"search","edit"};
+        for (int i=0;i<3;++i) {
+            QVERIFY(p.checkTarget(a,edit).isEmpty());
+            p.clicked(a,edit);
+            p.observed(page,a,Evidence::Focused);
+            p.observed(page,Action{Kind::Click,{100+i*90,400}},Evidence::Unknown);
+        }
+        QVERIFY(!p.checkTarget(a,edit).isEmpty());
+        QVERIFY(p.checkTarget(a,Control{"other","edit"}).isEmpty());
+        p.observed(page,Action{Kind::Type},Evidence::Inserted);
+        QVERIFY(p.checkTarget(a,edit).isEmpty());
+    }
+    void cycleAndCheckpoints() {
+        Progress p;
+        QImage light(160,90,QImage::Format_RGB32),dark=light;
+        light.fill(Qt::white); dark.fill(Qt::black);
+        Action a{Kind::Click,{607,345}}, b{Kind::Click,{1245,715}};
+        p.observed(light,{},Evidence::Unknown);
+        for (int i=0;i<2;++i) {
+            QVERIFY(!p.cycleLength(a));
+            p.observed(dark,a,Evidence::ViewChanged);
+            p.observed(light,b,Evidence::ViewChanged);
+            a.point+=QPoint(8,3);
+        }
+        QCOMPARE(p.cycleLength(a),2);
+        QVERIFY(!p.cycleLength(b));
+        p.observed(dark,{},Evidence::Unknown);
+        QVERIFY(!p.cycleLength(a));
+        p.updatePlan({{"completed","items 1-4"},{"remaining","items 5-9"}});
+        p.updatePlan({{"current","item 5"}});
+        p.updatePlan({{"current","bad"},{"action","open"}});
+        a.targetLabel="Alpha";
+        p.observed(light,a,Evidence::Selected);
+        p.resetView();
+        QVERIFY(!p.cycleLength(a));
+        const auto summary=p.summary();
+        QVERIFY(summary.contains("Alpha") && summary.contains("items 1-4") && summary.contains("item 5") && !summary.contains("bad"));
+        QVERIFY(!p.review("review","Please confirm"));
+        QVERIFY(p.review("review","completed"));
+        QVERIFY(!p.review("review","completed"));
+        Progress noisy;
+        noisy.observed(light,{},Evidence::Unknown);
+        for (int i=0;i<3;++i) {
+            QVERIFY(!noisy.cycleLength(a));
+            noisy.observed(dark,a,Evidence::ViewChanged);
+            { QPainter paint(&light); paint.fillRect(i*10,0,8,8,Qt::black); }
+            noisy.observed(light,b,Evidence::ViewChanged);
+        }
+        QCOMPARE(noisy.cycleLength(a),2);
+    }
+    void downloadMetadata() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        DownloadWatch watch;
+        watch.initialized=true;
+        watch.begin(dir.path(),"test");
+        for (const auto name:{"ticket.pdf","ticket (1).pdf","unfinished.crdownload"}) {
+            QFile f(dir.filePath(name));
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            QCOMPARE(f.write("ok"),2);
+        }
+        watch.observe("ticket.pdf",{});
+        QVERIFY(watch.feedback.contains(QStringLiteral("未稳定 2")));
+        watch.observe("ticket.pdf",{});
+        QVERIFY(watch.feedback.contains(QStringLiteral("相符 2")));
+        QVERIFY(watch.feedback.contains(QStringLiteral("重名副本 1")));
+        QVERIFY(!watch.feedback.contains("ticket.pdf"));
+    }
+    void coveredRow() {
+        Control child{"text","text"};
+        child.screenBounds={910,100,85,19};
+        const QRect row(146,80,1613,48);
+        const QPoint point(952,103);
+        child.label="option";
+        QVERIFY(!child.childOf("row","B option",row,point));
+        child.ancestors={"row"};
+        QVERIFY(child.childOf("row","B option",row,point));
+        child.label=QStringLiteral("快速智能练习");
+        QVERIFY(!child.childOf("row","B option",row,point));
+        QVERIFY(hugLinkEntry("HugLink"));
+        QVERIFY(!hugLinkEntry("HugLinker"));
+    }
+    void shortcutForms() {
+        const QSize size{1920,1080};
+        for (const auto &form:QStringList{"ctrl+a","Control_L+a","control_r+A","alt+shift+x","CTRL+L","ctrl++"}) {
+            const auto json=QJsonDocument(QJsonObject{{"action","press"},{"keys",QJsonArray{form}}}).toJson();
+            const auto action=parseAction(json,size);
+            QVERIFY(action && action->text==normalizeChord(form));
+        }
+        QCOMPARE(normalizeChord("Control_L+a"),"ctrl+a");
+        QCOMPARE(normalizeChord("Shift_R+Control_L+X"),"ctrl+shift+x");
+        QVERIFY(!parseAction(R"({"action":"press","keys":["ctrl+a","b"]})",size));
+        QVERIFY(!parseAction(R"({"action":"press","keys":["Control_L+Alt_R+Delete"]})",size));
+        QVERIFY(!parseAction(R"({"action":"press","keys":["Alt_L+tab"]})",size));
+        QVERIFY(!parseAction(R"({"action":"press","keys":["Ctrl+F9"]})",size));
+        QVERIFY(!parseAction(R"({"action":"press","keys":["win+r"]})",size));
+        auto keys=parseAction(R"({"action":"press","keys":["j","ctrl"]})",size);
+        QVERIFY(keys && keys->text=="ctrl+j");
+        QVERIFY(!parseAction(R"({"action":"press","keys":["j","ctrl","z"]})",size));
+        QVERIFY(!parseAction(R"({"action":"press","keys":["tab","alt"]})",size));
+        QVERIFY(!parseAction(R"({"action":"press","keys":["f9"]})",size));
+        const auto view=Screenshot::view(3,size,1600);
+        QCOMPARE(parseScreenActions(R"({"action":"type","screenshotId":"s3","text":"ok"})",size,view.image,{},view).size(),1);
+        QVERIFY(parseScreenActions(R"({"action":"type","screenshotId":"s2","text":"ok"})",size,view.image,{},view).isEmpty());
+        QVERIFY(parseScreenActions(R"({"action":"type","screenshotId":"s3","text":"ok","x":1})",size,view.image,{},view).isEmpty());
+        const auto crop=Screenshot::view(3,size,1600,QPoint(400,400));
+        QVERIFY(parseScreenActions(R"({"action":"type","screenshotId":"s3","text":"ok"})",size,crop.image,{},crop).isEmpty());
+        auto zoom=parseScreenActions(R"({"action":"press","screenshotId":"s3","text":"ctrl+-"})",size,view.image,{},view);
+        QCOMPARE(zoom.size(),1);
+        QVERIFY(parseScreenActions(R"({"action":"press","screenshotId":"s2","text":"ctrl+-"})",size,view.image,{},view).isEmpty());
+        QCOMPARE(normalizeChord("ctrl++"),"ctrl+=");
+#ifdef Q_OS_WIN
+        const QRect area(QPoint{},size);
+        const auto seq=inputSequence(zoom.first(),area,area);
+        QCOMPARE(seq.size(),size_t(4));
+        QCOMPARE(seq[1].ki.wVk,WORD(VK_OEM_MINUS));
+#endif
+    }
     void frameChangeGate() {
         QImage image(160,90,QImage::Format_RGB32);
         image.fill(Qt::white);

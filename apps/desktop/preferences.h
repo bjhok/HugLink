@@ -13,6 +13,7 @@ class Preferences final : public QObject {
     Q_PROPERTY(bool keySaved READ keySaved NOTIFY edited)
     Q_PROPERTY(bool firstFrame READ firstFrame NOTIFY optionsChanged)
     Q_PROPERTY(int pointerSpeed READ pointerSpeed NOTIFY optionsChanged)
+    Q_PROPERTY(int taskMinutes READ taskMinutes NOTIFY optionsChanged)
     Q_PROPERTY(bool liveScreen READ liveScreen NOTIFY optionsChanged)
     Q_PROPERTY(bool controlHints READ controlHints NOTIFY optionsChanged)
     Q_PROPERTY(bool verifyClicks READ verifyClicks NOTIFY optionsChanged)
@@ -30,6 +31,7 @@ public:
         hug::Provider provider;
         int index = 2;
         int pointerSpeed = 1;
+        int taskMinutes = 15;
         bool controlHints = false;
         bool verifyClicks = false;
         bool liveScreen = false, firstFrame = false, primary = false, desktop = false, automatic = true, openFiles = true, gpu = false, selection = false;
@@ -43,6 +45,7 @@ public:
     bool custom() const { return index()!=2; }
     bool firstFrame() const { return draft.firstFrame; }
     int pointerSpeed() const { return draft.pointerSpeed; }
+    int taskMinutes() const { return draft.taskMinutes; }
     bool liveScreen() const { return draft.liveScreen; }
     bool controlHints() const { return draft.controlHints; }
     bool verifyClicks() const { return draft.verifyClicks; }
@@ -61,11 +64,12 @@ public:
     Q_INVOKABLE void configureKey(const QString &url);
     Q_INVOKABLE bool save(const QString &url, const QString &model, bool desktop, bool automatic,
                           bool openFiles, bool gpu, bool selection, bool primary=false, bool firstFrame=false, bool liveScreen=false, int pointerSpeed=1, bool controlHints=false,
-                          bool verifyClicks=false);
+                          bool verifyClicks=false, int taskMinutes=15);
 signals:
     void edited();
     void optionsChanged();
     void saved();
+    void connectionChanged();
 private:
     void notify(const QString &status = {});
     Profile current, draft;

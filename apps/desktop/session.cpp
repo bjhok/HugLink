@@ -1,6 +1,7 @@
 #include "session.h"
 #include "core/logging.h"
 #include "platform/windows/selection.h"
+#include "platform/windows/apps.h"
 #include <QtConcurrent/QtConcurrentRun>
 #include <QFutureWatcher>
 #include <QBuffer>
@@ -36,7 +37,7 @@ QString Session::previewUrl() const {
 }
 Session::Session(Preview *images, QString output, Launcher launch)
     : outputRoot(std::move(output)), launcher(std::move(launch)), images(images) {
-    connect(&prefs, &Preferences::saved, this, &Session::clearChat);
+    connect(&prefs, &Preferences::connectionChanged, this, &Session::clearChat);
     network.setProxy(QNetworkProxy::NoProxy);
     guard.setInterval(100);
     connect(&guard, &QTimer::timeout, this, &Session::valid);
@@ -76,8 +77,12 @@ void Session::finish(const QString &text) {
     failureReason.clear();
     failureStreak=0;
     windowEffect.reset();
+    clickedDocument.clear();
+    requiredDocument.clear();
     windowEvidence=Evidence::Unknown;
     previous.reset();
+    browserCandidate.reset();
+    pendingApp.reset();
     task.stop();
     releaseSource();
     for (auto &choice : scope) choice.unpin();
@@ -101,6 +106,7 @@ void Session::finish(const QString &text) {
     removeInputGuard();
     abortRequest();
     plan.clear();
+    nextPlanStep=-1;
     goal.clear();
     history.clear();
     preview.clear();
@@ -122,6 +128,12 @@ void Session::cancel() {
         finish(QStringLiteral("已停止 · 已提交的输入或文件不会自动撤销"));
     }
 }
+void Session::pauseForTimeout() {
+    if (!active() || paused()) return;
+    deadline=0;
+    pauseDisplay(QStringLiteral("已达 %1 分钟上限，任务已保留。点「继续」再运行最多 %1 分钟。")
+                 .arg(prefs.profile().taskMinutes));
+}
 bool Session::valid() {
     if (!active()) return false;
     if (paused()) return false;
@@ -137,13 +149,82 @@ bool Session::valid() {
     // same HWND has focus again by the time the network reply arrives.
     if (display.watching && reply && (screen::size()!=display.size || screen::focus()!=display.origin))
         display.stale=true;
-    if (budget.hasExpired(300000 + display.pausedMs)) finish(QStringLiteral("已达 5 分钟上限"));
-    else if (!display.watching && target && !target->current(task.phase() != Task::Reviewing && task.phase() != Task::Verifying))
+    // An in-flight file write or launch must finish once. runStep checks the
+    // deadline at the next boundary, so resume cannot repeat that operation.
+    if (budget.elapsed()>=deadline && task.phase()!=Task::Running) {
+        pauseForTimeout();
+        return false;
+    }
+    if (task.phase()==Task::Selecting && !requiredDocument.isEmpty()) return true;
+    if (!display.watching && target && !target->current(task.phase() != Task::Reviewing && task.phase() != Task::Verifying)) {
+        const auto current=foreground.current();
+        if (current && current->handle==target->window && current->process==target->pid &&
+            (!clickedDocument.isEmpty() || matchesApplication(current->process,OfficeTool::Browser))) {
+            scope[activeWindow].title=current->title;
+            if (scope[activeWindow].matches()) {
+                if (!clickedDocument.isEmpty() && budget.elapsed()<=navigationUntil &&
+                    autoInput && continuous && target->current(false) && requiredDocument.isEmpty()) {
+                    // Revoke the old decision before inspecting the new UI. A title
+                    // match alone never authorizes a different document or tab.
+                    requiredDocument=std::exchange(clickedDocument,QString{});
+                    task.start();
+                    abortRequest();
+                    proposed={}; baseline={}; patch={}; endPatch={}; images->image={};
+                    windowNode.reset(); inspectCenter.reset(); query.clear();
+                    show(QStringLiteral("正在核对原窗口和文档"));
+                    QTimer::singleShot(180,this,[this,id=task.ticket()]{refreshDocument(id);});
+                    return false;
+                }
+                releaseSource();
+                pauseDisplay(QStringLiteral("窗口内容或焦点已变化，已丢弃旧动作。确认「%1」后点继续。").arg(current->title.simplified().left(80)));
+                return false;
+            }
+        }
         finish(QStringLiteral("目标或焦点已变化，任务停止，请核对结果"));
+    }
     return active();
+}
+void Session::refreshDocument(quint64 id) {
+    if (task.ticket()!=id || !target || requiredDocument.isEmpty()) return;
+    if (capturing) {
+        QTimer::singleShot(100,this,[this,id]{refreshDocument(id);});
+        return;
+    }
+    if (!target->current(false) || !scope.at(activeWindow).matches()) {
+        releaseSource();
+        return pauseDisplay(QStringLiteral("窗口尚未稳定，请核对后继续。"));
+    }
+    auto fresh=Target::bind(target->window);
+    if (!fresh || fresh->pid!=target->pid || fresh->title!=scope.at(activeWindow).title) {
+        if (fresh) fresh->release();
+        releaseSource();
+        return pauseDisplay(QStringLiteral("原窗口已变化，请核对后继续。"));
+    }
+    target->release();
+    target=std::move(fresh);
+    task.selected();
+    history+=QStringLiteral("点击后窗口已更新，旧动作已丢弃，请重新核对当前内容，不要重复执行。\n");
+    observe();
 }
 void Session::confirm() {
     if (!valid() || shown.elapsed() < 450) return;
+    if (pendingApp && needsApproval) {
+        if (shown.hasExpired(30000)) return finish(QStringLiteral("应用启动确认已过期，未执行"));
+        const auto app=*pendingApp;
+        pendingApp.reset();
+        syncInput();
+        show(QStringLiteral("已批准本次打开应用，正在核对目标窗口"));
+        if (display.active) return openDisplay(app.tool,app.name);
+        return launchAndObserve(app.tool,app.name);
+    }
+    if (browserCandidate && needsApproval) {
+        const auto window=*browserCandidate;
+        browserCandidate.reset();
+        if (!window.matches() || !matchesApplication(window.process,OfficeTool::Browser))
+            return finish(QStringLiteral("浏览器窗口已更换，未发送截图"));
+        previous=window;
+        return desktopTurn({},true);
+    }
     if (task.phase() == Task::Approval && shown.hasExpired(30000))
         return finish(QStringLiteral("动作确认已超过 30 秒，请重新观察"));
     if (display.active && task.phase()!=Task::Approval) return;
@@ -199,6 +280,16 @@ void Session::observe(std::optional<Control> expected) {
         if (!task.thinking(id) || !valid()) return;
         const auto result = watcher->result();
         const auto &payload = result.payload;
+        if (!requiredDocument.isEmpty()) {
+            const bool same=result.controls.documentId()==requiredDocument;
+            requiredDocument.clear();
+            if (!same) {
+                const auto title=target->title.simplified().left(80);
+                releaseSource();
+                return pauseDisplay(QStringLiteral("无法确认仍是原文档，未发图。确认「%1」后点继续。").arg(title));
+            }
+            log("hug.session")->info(QStringLiteral("同一窗口及文档已核实，按新画面继续"));
+        }
         tree = result.controls;
         shotView=result.view;
         shownNodes=result.shown;
@@ -246,7 +337,13 @@ void Session::observe(std::optional<Control> expected) {
         tracking.observed(source,last,evidence);
         QList<int> shown;
         const auto rows=controls.summary(search,serial,&shown);
-        auto detail=context+view.description()+tracking.summary()+"\n"+rows+"\n"+selection;
+        tracking.downloads.observe(intent,rows);
+        QList<Node> listed;
+        for (int i=0;i<shown.size();++i) {
+            listed.append(*controls.at(shown.at(i)));
+            listed.last().reference=serial*100+i+1;
+        }
+        auto detail=context+view.description()+tracking.summary()+Tree::relationships(listed,focus.id)+"\n"+rows+"\n"+selection;
         return {source, p.request(intent, previous, jpeg, focus.role, detail, allowExport), focus, controls,tracking,view,shown};
     }));
 }
@@ -366,7 +463,7 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
             if (!stream->feed(result->readAll())) return finish(QStringLiteral("模型响应异常，未执行此轮动作"));
             return toolReply(stream->result());
         }
-        const auto content = provider.content(result->readAll());
+        auto content = provider.content(result->readAll());
         if (office()) {
             if (handleConversation(content)) return;
             const auto steps = parseOfficePlan(content, goal);
@@ -378,6 +475,13 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
             return runPlan(*steps, id);
         }
         if (!task.thinking(id)) return;
+        auto response=QJsonDocument::fromJson(content).object();
+        const auto notes=response.value("progress").toObject();
+        if (Progress::validPlan(notes)) {
+            progress.updatePlan(notes);
+            response.remove("progress");
+            content=QJsonDocument(response).toJson(QJsonDocument::Compact);
+        }
         if (exportFiles) {
             const auto files = parseWindowExport(content);
             if (files) {
@@ -396,6 +500,9 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
         auto obj=QJsonDocument::fromJson(content).object();
         if (const auto point=shotView.inspection(obj)) return lookAgain(point);
         if (obj.size()==1 && obj.value("action")=="wait") return lookAgain({});
+        if (!shotView.detail && (obj.value("action")=="type" || obj.value("action")=="press") &&
+            obj.contains("screenshotId") && obj.value("screenshotId").toString()==shotView.id())
+            obj.remove("screenshotId");
         if (obj.value("action")=="node") {
             const qint64 index=qint64(obj.value("id").toInt())-shotView.serial*100-1;
             if (index<0 || index>=shownNodes.size()) return replan(QStringLiteral("控件编号不属于当前截图，请只用最新编号"));

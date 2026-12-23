@@ -218,6 +218,27 @@ static Control inspectImpl(const Target &target, std::optional<QPoint> point, bo
     result.role = roleOf(type);
     result.focused = focus;
     if (screen && point) {
+        BOOL focusable{};
+        if (result.role=="control" && SUCCEEDED(element->get_CurrentIsKeyboardFocusable(&focusable)))
+            result.keyboardFocusable=focusable;
+        ComPtr<IUIAutomationTreeWalker> walker;
+        if (SUCCEEDED(api->get_RawViewWalker(&walker)) && walker) {
+            ComPtr<IUIAutomationElement> child=element;
+            for (int depth=0;depth<6;++depth) {
+                ComPtr<IUIAutomationElement> parent;
+                if (FAILED(walker->GetParentElement(child.Get(),&parent)) || !parent) break;
+                const auto id=runtimeId(parent.Get());
+                result.ancestors.append(id); // Preserve depth even when a provider omits a runtime id.
+                RECT bounds{};
+                if (!depth && result.role=="text" && SUCCEEDED(parent->get_CurrentBoundingRectangle(&bounds)))
+                    result.parentBounds=QRect(bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top);
+                UIA_HWND handle{};
+                if (SUCCEEDED(parent->get_CurrentNativeWindowHandle(&handle)) && handle) break;
+                child=std::move(parent);
+            }
+        }
+    }
+    if (screen) {
         RECT rect{};
         if (SUCCEEDED(element->get_CurrentBoundingRectangle(&rect)))
             result.screenBounds=QRect(rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top);

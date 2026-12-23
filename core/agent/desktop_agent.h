@@ -23,6 +23,8 @@ struct DesktopTurn {
     QRect crop;
     QPoint inspection;
     bool rejectedClick=false;
+    QJsonObject progress;
+    QString unapprovedApp;
 };
 
 class DesktopAgent {
