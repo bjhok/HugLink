@@ -104,10 +104,9 @@ int main(int argc,char **argv) {
         if (app.arguments().contains("--render")) im.save("build/"+name+".png");
     };
     if (app.arguments().contains("--render")) {
-        render("bar");
-        QMetaObject::invokeMethod(root,"setup");
         render("preferences");
-        QMetaObject::invokeMethod(root,"back");
+        QMetaObject::invokeMethod(root,"startRun");
+        render("bar");
         return 0;
     }
     if (MessageBoxW(reinterpret_cast<HWND>(root->winId()),

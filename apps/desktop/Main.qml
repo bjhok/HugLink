@@ -20,6 +20,7 @@ ApplicationWindow {
     readonly property color line: "#dce5f2"
     readonly property var monitor: screen ? session.monitor(root) : null
     readonly property rect work: monitor ? monitor.availableGeometry : Qt.rect(0,0,1024,768)
+    property bool started: false
     width: Math.min(panel.active ? 508 : 478, work.width)
     height: panel.active ? Math.min(624, work.height) : chat.implicitHeight + 40
     // Expanding near the taskbar must not put the last lines or Save off screen.
@@ -31,8 +32,14 @@ ApplicationWindow {
     onHeightChanged: Qt.callLater(keepInView)
     onWidthChanged: Qt.callLater(keepInView)
     onWorkChanged: Qt.callLater(keepInView)
+    Component.onCompleted: {
+        prefs.begin()
+        x = work.x + Math.max(0, (work.width - width) / 2)
+        y = work.y + Math.max(0, (work.height - height) / 2)
+    }
     function setup() { prefs.begin(); panel.active = true }
     function back() { panel.active = false; intent.forceActiveFocus() }
+    function startRun() { started = true; panel.active = false; intent.forceActiveFocus() }
     Connections {
         target: session
         function onSubmitted() { session.ask(intent.text) }
@@ -40,7 +47,7 @@ ApplicationWindow {
         function onSetupNeeded() { root.setup() }
     }
     Shortcut { sequence: "Escape"; enabled: !panel.active && session.active; onActivated: session.cancel() }
-    Shortcut { sequence: "Escape"; enabled: panel.active; onActivated: root.back() }
+    Shortcut { sequence: "Escape"; enabled: panel.active && root.started; onActivated: root.back() }
     Shortcut { sequence: "Escape"; enabled: !panel.active && !session.active; onActivated: session.dismiss() }
 
     component Mark: Rectangle {
@@ -111,20 +118,26 @@ ApplicationWindow {
         id: surface
         anchors.fill: parent; anchors.margins: 8; radius: 21
         color: "#ffffff"; border.color: intent.activeFocus && !panel.active ? "#a9c6ff" : root.line
+        // The compact bar has no logo handle; drag it from any empty surface area.
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.SizeAllCursor
+            onPressed: root.startSystemMove()
+        }
         ColumnLayout {
             id: chat
             visible: !panel.active
-            x: 14; y: 12; width: parent.width - 28; spacing: 12
+            x: 14; y: 12; width: Math.max(1, surface.width - 28); spacing: 0
             RowLayout {
-                id: composer; Layout.fillWidth: true; spacing: 11
-                Mark {}
+                id: composer; Layout.fillWidth: true; spacing: 8
                 ColumnLayout {
-                    Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 3
+                    Layout.fillWidth: true; Layout.minimumWidth: 0; spacing: 0
                     PaneScroll {
                         id: editor
                         objectName: "editorScroll"
                         Layout.fillWidth: true
-                        Layout.preferredHeight: Math.min(contentHeight, Math.min(118,root.work.height*0.21))
+                        Layout.preferredHeight: Math.min(contentHeight, Math.min(118, root.work.height * 0.21))
                         contentHeight: intent.height
                         function revealCursor() {
                             const r = intent.cursorRectangle
@@ -139,64 +152,58 @@ ApplicationWindow {
                             font.family: root.font.family; font.pixelSize: 16
                             color: root.ink; selectionColor: root.accent; topPadding: 1
                             onCursorRectangleChanged: Qt.callLater(editor.revealCursor)
-                            Text {
-                                visible: !intent.length && !intent.preeditText
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: session.active ? (session.paused ? "任务已暂停" : session.awaitingApproval ? "请确认操作" : "正在处理…") : "问问 HugLink…"
-                                color: "#637693"; font: intent.font
-                            }
                         }
-                    }
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: 6
-                        Rectangle { implicitWidth: 7; implicitHeight: 7; radius: 4; color: root.needsUser ? "#d8871b" : session.active ? "#159e91" : "#6289f4" }
                         Text {
-                            id: modelLabel; objectName: "modelLabel"
-                            Layout.fillWidth: true; Layout.minimumWidth: 0
-                            text: session.screenStatus || prefs.label; color: root.muted; font.pixelSize: 12; textFormat: Text.PlainText
-                            wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight
-                            HoverHandler { id: modelHover }
-                            ToolTip.visible: modelHover.hovered && truncated
-                            ToolTip.text: text
+                            visible: !intent.length && !intent.preeditText
+                            x: 2; y: Math.max(0, (intent.height - height) / 2)
+                            width: Math.max(1, editor.width - 4)
+                            text: session.active ? (session.paused ? "任务已暂停" : session.awaitingApproval ? "请确认操作" : "正在处理…") : "问问 HugLink…"
+                            color: "#637693"; font: intent.font; wrapMode: Text.Wrap
                         }
                     }
                 }
                 ActionButton {
                     id: gear; objectName: "gear"; visible: !session.active
-                    implicitWidth: 32; hint: "设置"; Accessible.name: hint
+                    Layout.alignment: Qt.AlignVCenter
+                    implicitWidth: 34; implicitHeight: 38; hint: "设置"; Accessible.name: hint
                     onClicked: root.setup()
                     contentItem: Item {
                         Repeater {
                             model: 2
                             Rectangle {
                                 required property int index
-                                x: 6; y: 12 + index * 10; width: 20; height: 2; radius: 1; color: root.muted
+                                x: 7; y: 13 + index * 10; width: 20; height: 2; radius: 1; color: root.muted
                                 Rectangle { x: parent.index ? 3 : 11; y: -2; width: 6; height: 6; radius: 3; color: root.muted }
                             }
                         }
                     }
                 }
                 ActionButton {
-                    id: pauseButton; objectName: "pause"; visible: session.canPause
-                    text: "暂停"; hint: "暂停采集和操作，接管主屏"; Accessible.name: hint
-                    onClicked: session.pause()
-                }
-                ActionButton {
-                    id: stop; objectName: "stop"; visible: session.active
-                    text: session.stopHotkey ? "停止 " + session.stopHotkey : "停止"
-                    hint: session.stopHotkey ? "按 " + session.stopHotkey + " 可全局停止" : "停止当前任务"
-                    tint: "#bf3949"; onClicked: session.cancel()
-                    background: Rectangle { radius: 11; color: stop.hovered ? "#ffdce1" : "#fff0f2" }
-                }
-                ActionButton {
                     id: send; objectName: "send"; primary: true
-                    visible: !session.active || root.needsUser
+                    Layout.alignment: Qt.AlignVCenter
                     implicitWidth: root.needsUser ? 64 : 38; implicitHeight: 38
-                    hint: session.paused ? "继续当前任务" : session.awaitingApproval ? "批准本次操作" : "发送 (Enter)"; Accessible.name: hint
-                    onClicked: session.paused ? session.resume() : session.awaitingApproval ? session.confirm() : session.ask(intent.text)
+                    tint: session.active && !root.needsUser ? "#bf3949" : root.accent
+                    hint: session.paused ? "继续当前任务" : session.awaitingApproval ? "批准本次操作"
+                        : session.active ? (session.stopHotkey ? "停止当前任务 (" + session.stopHotkey + ")" : "停止当前任务 (Esc)")
+                        : "发送 (Enter)"
+                    Accessible.name: hint
+                    onClicked: {
+                        if (session.paused) session.resume()
+                        else if (session.awaitingApproval) session.confirm()
+                        else if (session.active) session.cancel()
+                        else session.ask(intent.text)
+                    }
                     contentItem: Item {
+                        Text {
+                            visible: root.needsUser; anchors.centerIn: parent
+                            text: session.paused ? "继续" : "批准"; color: "white"; font: send.font
+                        }
+                        Rectangle {
+                            visible: !root.needsUser && session.active
+                            anchors.centerIn: parent; width: 11; height: 11; radius: 2; color: "white"
+                        }
                         Item {
-                            anchors.centerIn: parent; visible: !root.needsUser
+                            anchors.centerIn: parent; visible: !root.needsUser && !session.active
                             Rectangle { x: -1; y: -8; width: 2; height: 17; radius: 1; color: "white" }
                             Repeater {
                                 model: 2
@@ -206,59 +213,12 @@ ApplicationWindow {
                                 }
                             }
                         }
-                        Text { visible: root.needsUser; anchors.centerIn: parent; text: session.paused ? "继续" : "批准"; color: "white"; font: send.font }
-                    }
-                }
-            }
-            Rectangle {
-                id: response
-                visible: session.status.length > 0; Layout.fillWidth: true
-                implicitHeight: body.implicitHeight + 18
-                color: root.needsUser ? "#fff8ea" : "#f3f7fe"; radius: 14
-                ColumnLayout {
-                    id: body; x: 12; y: 7; width: parent.width - 24; spacing: 5
-                    RowLayout {
-                        Layout.fillWidth: true; spacing: 3
-                        Rectangle { implicitWidth: 3; implicitHeight: 13; radius: 2; color: root.needsUser ? "#d8871b" : root.accent }
-                        Text {
-                            Layout.leftMargin: 5; font.pixelSize: 13; font.bold: true; color: root.ink
-                            text: session.paused ? "等待你处理" : session.awaitingApproval ? "等待批准" : session.active ? "任务进度" : "HugLink"
-                        }
-                        Item { Layout.fillWidth: true }
-                        ActionButton {
-                            visible: session.hasResults && !session.active; text: "打开文件夹"; implicitHeight: 30
-                            onClicked: session.openResults()
-                        }
-                        ActionButton {
-                            text: copied.running ? "已复制" : "复制"; implicitHeight: 30; implicitWidth: 58
-                            onClicked: { reply.selectAll(); reply.copy(); reply.deselect(); copied.restart() }
-                            Timer { id: copied; interval: 1400 }
-                        }
-                        CloseButton { visible: !session.active; Accessible.name: "收起回复"; onClicked: session.dismiss() }
-                    }
-                    Image {
-                        id: preview; source: session.previewUrl; cache: false; visible: status === Image.Ready
-                        Layout.alignment: Qt.AlignHCenter; Layout.maximumWidth: body.width
-                        Layout.maximumHeight: root.work.height * 0.18; fillMode: Image.PreserveAspectFit
-                    }
-                    PaneScroll {
-                        id: reading; objectName: "replyScroll"; Layout.fillWidth: true
-                        readonly property real room: root.work.height - composer.height - 125 - (preview.visible ? preview.height+5 : 0)
-                        Layout.preferredHeight: Math.max(24, Math.min(contentHeight, 320, room))
-                        contentHeight: reply.height
-                        TextEdit {
-                            id: reply; objectName: "reply"; width: Math.max(1,reading.width-12); height: contentHeight+5
-                            text: session.status; readOnly: true; selectByMouse: true; textFormat: TextEdit.PlainText
-                            wrapMode: TextEdit.Wrap; color: root.ink; font.family: root.font.family; font.pixelSize: 15
-                            selectionColor: root.accent; topPadding: 1
-                            onTextChanged: { copied.stop(); reading.contentY = 0 }
-                        }
                     }
                 }
             }
         }
         Loader {
-            id: panel; active: false; anchors.fill: parent; anchors.margins: 20
+            id: panel; active: true; anchors.fill: parent; anchors.margins: 20
             sourceComponent: setupPage
         }
     }
@@ -324,8 +284,8 @@ ApplicationWindow {
             RowLayout {
                 spacing: 12; Layout.fillWidth: true
                 Mark {}
-                Text { Layout.fillWidth: true; text: "HugLink 设置"; font.pixelSize: 19; font.bold: true; color: root.ink }
-                CloseButton { Accessible.name: "关闭设置"; onClicked: root.back() }
+                Text { Layout.fillWidth: true; text: "HugLink"; font.pixelSize: 19; font.bold: true; color: root.ink }
+                CloseButton { visible: root.started; Accessible.name: "关闭设置"; onClicked: root.back() }
             }
             Rectangle {
                 Layout.fillWidth: true; implicitHeight: 42; radius: 13; color: "#edf2fa"
@@ -473,10 +433,10 @@ ApplicationWindow {
                 Layout.fillWidth: true; spacing: 6
                 ActionButton { text: "退出"; tint: root.muted; onClicked: Qt.quit() }
                 Item { Layout.fillWidth: true }
-                ActionButton { text: "取消"; tint: root.muted; onClicked: root.back() }
+                ActionButton { visible: root.started; text: "取消"; tint: root.muted; onClicked: root.back() }
                 ActionButton {
-                    objectName: "save"; text: "保存更改"; primary: true; implicitWidth: 104
-                    onClicked: if (prefs.save(url.text,modelId.text,desktop.checked,accessMode.currentIndex===1,openFiles.checked,gpu.checked,selection.checked,primary.checked,firstFrame.checked,captureMode.currentIndex===1,pointerSpeed.currentIndex,controlHints.checked,verifyClicks.checked,taskMinutes.value)) root.back()
+                    objectName: "save"; text: "开始"; primary: true; implicitWidth: 104
+                    onClicked: if (prefs.save(url.text,modelId.text,desktop.checked,accessMode.currentIndex===1,openFiles.checked,gpu.checked,selection.checked,primary.checked,firstFrame.checked,captureMode.currentIndex===1,pointerSpeed.currentIndex,controlHints.checked,verifyClicks.checked,taskMinutes.value)) root.startRun()
                 }
             }
         }
