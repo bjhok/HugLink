@@ -64,7 +64,7 @@ void Session::ask(const QString &text) {
     }
     const auto &settings=prefs.profile();
     provider=settings.provider;
-    if (!provider.valid() || (deepSeek() && credential(provider.endpoint).isEmpty())) {
+    if (!provider.valid() || ((deepSeek() || qwen()) && credential(provider.endpoint).isEmpty())) {
         log("hug.session")->warn(QStringLiteral("模型配置不完整或缺少密钥 · 服务索引 %1").arg(settings.index));
         show(QStringLiteral("请先在连接设置中配置模型和密钥"));
         emit setupNeeded();

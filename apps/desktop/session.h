@@ -81,6 +81,7 @@ signals:
 private:
     bool office() const { return officeMode; }
     bool deepSeek() const { return provider.api == hug::Api::DeepSeek; }
+    bool qwen() const { return provider.api == hug::Api::Qwen; }
     HWND bar{};
     bool clearPointerPath();
     void restoreBar();

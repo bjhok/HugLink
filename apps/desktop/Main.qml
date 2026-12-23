@@ -322,7 +322,7 @@ ApplicationWindow {
                         Heading { text: "服务商" }
                         Picker {
                             id: provider; objectName: "provider"; Accessible.name: "服务商"
-                            model: ["Ollama 本地", "OpenAI 兼容", "DeepSeek API"]; currentIndex: prefs.index
+                            model: ["Ollama 本地", "OpenAI 兼容", "DeepSeek API", "千问 API"]; currentIndex: prefs.index
                             onActivated: (index) => prefs.choose(index)
                         }
                         Heading { text: "接口地址"; visible: prefs.custom }

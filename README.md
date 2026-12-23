@@ -4,7 +4,7 @@ Windows 桌面 Computer Use 对话条。Qt 6.5 / C++20。启动时显示设置�
 
 ## 首次使用
 
-1. 打开 `dist\HugLink.exe`，启动即显示设置界面。连接页选择 DeepSeek API，点击配置密钥，将 API Key 粘贴在系统弹窗的密码栏（已有凭据可沿用）。也可以设置 Ollama 回环地址，或填写 OpenAI 兼容 Chat Completions 地址和模型。密钥按接口地址保存在 Windows 凭据管理器。不要在对话里粘贴密钥。
+1. 打开 `dist\HugLink.exe`，启动即显示设置界面。连接页选择 DeepSeek API 或千问 API（默认 `qwen3-vl-plus`，使用阿里云百炼 OpenAI 兼容接口 `https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions`；可修改为对应地域、业务空间地址或 `qwen3-vl-flash` 等其他支持视觉和图生工具调用的千问模型），点击配置密钥，将 API Key 粘贴在系统弹窗的密码栏（已有凭据可沿用）。也可以设置 Ollama 回环地址，或填写 OpenAI 兼容 Chat Completions 地址和模型。密钥按接口地址保存在 Windows 凭据管理器。不要在对话里粘贴密钥。
 2. 权限页打开 **允许通过对话操作电脑**，需要跨窗口时勾选 **主屏控制**（默认关闭），在 **主屏观察方式** 选择按需截图或本地实时，再选择 **请求审批** 或 **完全访问**，点击「开始」保存并进入悬浮条。配置会在重启后保留；之后点击悬浮条上的设置按钮可再次打开设置界面。偏好设置可切换 GPU 采集、文件自动打开、清除对话或退出程序。模型需支持图片输入和 JSON 输出才能执行视觉任务。
 3. 点一下你要操作的应用，再点击对话条直接说话（文字输入）。无需再选窗口。比如 `这个页面讲了什么？`、`往下翻`、`再来一点`、`把上面的结果整理成 Excel`。未开启主屏控制时，想跨应用请在请求中明确写 `切换到 Excel` 等，且目标应用只能有一个匹配窗口。
 
@@ -92,7 +92,7 @@ call tools\build-package.cmd
 ## 模块与边界
 
 - `apps/desktop`：QML 仅展示和转发用户操作。C++ Session 串行处理事件，C++ Session 处理批准和停止请求；任务期间通过 Windows 输入时间戳检测主屏接管，并尝试注册全局停止键（F8，已被占用时尝试 F9）。
-- `core/agent`：任务代次丢弃迟到响应；Ollama / OpenAI / DeepSeek 协议适配。Qt Network 异步复用连接。支持按需截图和主屏本地实时变化检测，截图、缩放、JPEG 和请求序列化放到工作线程，长边限制 1440 像素（主屏 1600），不写入录像。模型只接收按需选取的 JPEG。
+- `core/agent`：任务代次丢弃迟到响应；Ollama / OpenAI / DeepSeek / 千问协议适配。Qt Network 异步复用连接。支持按需截图和主屏本地实时变化检测，截图、缩放、JPEG 和请求序列化放到工作线程，长边限制 1440 像素（主屏 1600），不写入录像。模型只接收按需选取的 JPEG。
 - `core/policy`：校验 `move/click/double_click/right_click/type/scroll/drag/press/node/find/switch/done`，默认指针坐标为 0–1000 整数，主屏 JSON 批次中 `space: pixels` 指主屏物理像素，不受截图缩放影响；`space: image_pixels` 才从缩放后的图片像素换算到主屏。模型点击、滚动、拖拽前重新采集并比对局部图像；主屏模式严格核对目标中心，允许外围少量像素变化；发现差异会短暂复核两次，仍不一致则丢弃原动作并重新观察。主屏单击、双击及右键在光标到达后再次复查控件身份和局部画面；模型提供 `target` 时要求与目标控件的可见名称相符。若上次点击处没有变化，会拦截附近重复试点。没有控件信息时仍依赖视觉判断，无法保证模型选中的目标符合意图。
 - `platform/windows`：PrintWindow、WGC、UIA、Office 原生选区、应用解析、窗口实例校验和 SendInput。控制逻辑均在 C++，QML 只展示和转发交互。
 

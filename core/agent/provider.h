@@ -4,12 +4,13 @@
 #include <QJsonArray>
 
 namespace hug {
-enum class Api { Ollama, OpenAI, DeepSeek };
+enum class Api { Ollama, OpenAI, DeepSeek, Qwen };
 struct Provider {
     Api api;
     QUrl endpoint;
     QString model;
     static Provider deepSeek();
+    static Provider qwen();
     static bool hasDeepSeekVision(const QByteArray &response);
     bool valid() const;
     QByteArray request(const QString &task, const QString &previous, const QByteArray &jpeg, const QString &focusedRole = {},

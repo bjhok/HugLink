@@ -45,6 +45,17 @@ private slots:
         QVERIFY(settings && settings->height()>0);
         auto url = root->findChild<QObject *>("endpoint");
         QVERIFY(url && window->height()>400);
+        auto provider = root->findChild<QObject *>("provider");
+        QVERIFY(provider && provider->property("count").toInt()==4);
+        session.preferences()->choose(3);
+        QCOMPARE(session.preferences()->index(),3);
+        QTRY_COMPARE(url->property("text").toString(),
+                     QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"));
+        auto modelField = root->findChild<QObject *>("modelId");
+        QVERIFY(modelField);
+        QTRY_COMPARE(modelField->property("text").toString(), QStringLiteral("qwen3-vl-plus"));
+        QVERIFY(!modelField->property("readOnly").toBool());
+        snapshot("qwen");
         auto desktop=root->findChild<QObject *>("desktop");
         auto primary=root->findChild<QObject *>("primary");
         auto saveButton=root->findChild<QQuickItem *>("save");

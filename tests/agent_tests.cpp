@@ -977,6 +977,48 @@ private slots:
         QVERIFY(!Provider::hasDeepSeekVision(R"({"data":[{"id":"deepseek-v4-pro"}]})"));
         QVERIFY(!Provider::hasDeepSeekVision("invalid"));
     }
+    void qwenVision() {
+        auto p = Provider::qwen();
+        QVERIFY(p.valid());
+        QCOMPARE(p.endpoint.toString(), QStringLiteral("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"));
+        QCOMPARE(p.model, QStringLiteral("qwen3-vl-plus"));
+        const auto body = QJsonDocument::fromJson(p.request("task", {}, "image")).object();
+        QCOMPARE(body["model"].toString(), QStringLiteral("qwen3-vl-plus"));
+        QCOMPARE(body["max_tokens"].toInt(), 4096);
+        QVERIFY(!body.contains("thinking"));
+        QVERIFY(!body.contains("response_format"));
+        const auto blocks = body["messages"].toArray().last().toObject()["content"].toArray();
+        QCOMPARE(blocks.size(), 2);
+        QCOMPARE(blocks.first().toObject()["type"].toString(), QStringLiteral("text"));
+        QCOMPARE(blocks.last().toObject()["type"].toString(), QStringLiteral("image_url"));
+        QCOMPARE(blocks.last().toObject()["image_url"].toObject()["url"].toString(),
+                 QStringLiteral("data:image/jpeg;base64,aW1hZ2U="));
+        const auto plan = QJsonDocument::fromJson(p.planRequest("测试", {}, true, false)).object();
+        QCOMPARE(plan["model"].toString(), QStringLiteral("qwen3-vl-plus"));
+        QCOMPARE(plan["max_tokens"].toInt(), 4096);
+        QVERIFY(!plan.contains("thinking"));
+        QJsonObject message{{"content", R"({"action":"done"})"}};
+        QJsonObject choice{{"finish_reason", "stop"}, {"message", message}};
+        const auto response = QJsonDocument(QJsonObject{{"choices", QJsonArray{choice}}}).toJson();
+        auto action = parseAction(p.content(response), {640, 480});
+        QVERIFY(action && action->kind == Kind::Done);
+        DesktopAgent agent("帮我打开记事本", {});
+        const auto tools = QJsonDocument::fromJson(agent.request(p, "frame", "role")).object();
+        QVERIFY(tools["tools"].toArray().size() > 0);
+        QVERIFY(!tools["stream"].toBool());
+        QVERIFY(!tools.contains("thinking"));
+        const QJsonObject fn{{"name", "desktop"}, {"arguments", R"({"steps":[{"action":"wait"}]})"}};
+        const QJsonObject call{{"type", "function"}, {"id", "q1"}, {"function", fn}};
+        const QJsonObject callMsg{{"role", "assistant"}, {"tool_calls", QJsonArray{call}}};
+        const QJsonObject toolChoice{{"message", callMsg}, {"finish_reason", "tool_calls"}};
+        const auto toolResponse = QJsonDocument(QJsonObject{{"choices", QJsonArray{toolChoice}}}).toJson();
+        QCOMPARE(agent.receive(p.api, toolResponse, {1200, 800}).type, DesktopTurn::Wait);
+        p.model.clear();
+        QVERIFY(!p.valid());
+        p = Provider::qwen();
+        p.endpoint.setScheme("http");
+        QVERIFY(!p.valid());
+    }
     void protocol() {
         Provider p{Api::Ollama, {}, "vision"};
         QVERIFY(p.request("a", {}, "image").contains("\"images\""));

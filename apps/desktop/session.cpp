@@ -30,6 +30,15 @@ QString deepSeekError(int status) {
     default: return QStringLiteral("DeepSeek 请求失败（HTTP %1）").arg(status);
     }
 }
+QString qwenError(int status) {
+    switch (status) {
+    case 0: return QStringLiteral("无法连接千问，请检查网络或 TLS 设置");
+    case 401: return QStringLiteral("千问 API 密钥无效，请重新配置（401）");
+    case 402: return QStringLiteral("千问账户额度不足（402）");
+    case 429: return QStringLiteral("千问请求频率超限，请稍后重试（429）");
+    default: return QStringLiteral("千问请求失败（HTTP %1）").arg(status);
+    }
+}
 }
 
 QString Session::previewUrl() const {
@@ -357,9 +366,10 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
         .arg(checkingPoint ? QStringLiteral(" · 落点复核") : QString()));
     if (provider.api != Api::Ollama) {
         auto key = credential(provider.endpoint);
-        if (deepSeek() && key.isEmpty()) {
-            log("hug.session")->warn(QStringLiteral("未找到 DeepSeek 密钥，未发送请求"));
-            return finish(QStringLiteral("未找到 DeepSeek 密钥，未发送截图"));
+        if ((deepSeek() || qwen()) && key.isEmpty()) {
+            const auto name = qwen() ? QStringLiteral("千问") : QStringLiteral("DeepSeek");
+            log("hug.session")->warn(QStringLiteral("未找到 %1 密钥，未发送请求").arg(name));
+            return finish(QStringLiteral("未找到 %1 密钥，未发送截图").arg(name));
         }
         if (!key.isEmpty()) req.setRawHeader("Authorization", "Bearer " + key);
         key.fill(0);
@@ -424,7 +434,9 @@ void Session::send(const QByteArray &payload, quint64 id, bool checkingPoint) {
             return pauseDisplay(QStringLiteral("模型连接中断，已保留任务。检查网络或服务后点「继续」重新观察。"));
         }
         if (error != QNetworkReply::NoError || status != 200)
-            return finish(deepSeek() ? deepSeekError(status) : QStringLiteral("模型请求失败（HTTP %1），请检查服务、模型和凭据").arg(status));
+            return finish(deepSeek() ? deepSeekError(status)
+                               : qwen() ? qwenError(status)
+                               : QStringLiteral("模型请求失败（HTTP %1），请检查服务、模型和凭据").arg(status));
         display.networkRetries=0;
         if (display.active && (screen::focus()!=display.origin || screen::size()!=display.size)) {
             history+=QStringLiteral("显示器或前台窗口已变化，正在重新观察。\n");

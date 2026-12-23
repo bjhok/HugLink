@@ -7,7 +7,8 @@ namespace {
 Provider preset(int index) {
     if (index==0) return {Api::Ollama,QUrl("http://127.0.0.1:11434/api/chat"),"qwen2.5vl:7b"};
     if (index==1) return {Api::OpenAI,QUrl("https://api.openai.com/v1/chat/completions"),{}};
-    return Provider::deepSeek();
+    if (index==2) return Provider::deepSeek();
+    return Provider::qwen();
 }
 QString group(int index) { return QStringLiteral("provider%1/").arg(index); }
 Provider load(int index) {
@@ -22,7 +23,7 @@ Provider load(int index) {
 }
 Preferences::Preferences() {
     QSettings s;
-    current.index=qBound(0,s.value("service",2).toInt(),2);
+    current.index=qBound(0,s.value("service",2).toInt(),3);
     current.provider=load(current.index);
     current.desktop=s.value("desktop",false).toBool();
     current.primary=current.desktop && s.value("primary",false).toBool();
@@ -40,13 +41,13 @@ Preferences::Preferences() {
     draft=current;
 }
 QString Preferences::label() const {
-    static const QStringList labels{"Ollama", "OpenAI", "DeepSeek"};
+    static const QStringList labels{"Ollama", "OpenAI", "DeepSeek", "千问"};
     return labels.at(current.index)+QStringLiteral("  ·  ")+current.provider.model;
 }
 void Preferences::notify(const QString &status) { message=status; emit edited(); }
 void Preferences::begin() { draft=current; emit optionsChanged(); notify(); }
 void Preferences::choose(int index) {
-    if (index<0 || index>2) return;
+    if (index<0 || index>3) return;
     draft.index=index;
     draft.provider=load(index);
     notify();

@@ -11,6 +11,10 @@ Provider Provider::deepSeek() {
     return {Api::DeepSeek, QUrl("https://api.deepseek.com/chat/completions"), QStringLiteral("deepseek-flash")};
 }
 
+Provider Provider::qwen() {
+    return {Api::Qwen, QUrl("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"), QStringLiteral("qwen3-vl-plus")};
+}
+
 bool Provider::hasDeepSeekVision(const QByteArray &response) {
     const auto root = QJsonDocument::fromJson(response).object();
     if (root.contains("error")) return false;
